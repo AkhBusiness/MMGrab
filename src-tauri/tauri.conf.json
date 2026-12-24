@@ -1,0 +1,22 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "MMGrab",
+  "identifier": "app.mmgrab.desktop",
+  "build": { "frontendDist": "../src", "beforeDevCommand": "npm run ui", "beforeBuildCommand": "npm run ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{ "title": "MMGrab", "width": 760, "height": 640, "minWidth": 520, "minHeight": 560 }],
+    "security": { "csp": "default-src 'self'; img-src 'self' https:; connect-src ipc: http://ipc.localhost" }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "nsis",
+    "publisher": "AkhBusiness",
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "resources": { "../vendor/*": "vendor/", "../common/licenses/*": "licenses/", "../licenses/README.txt": "licenses/README.txt" },
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper" },
+      "nsis": { "installMode": "currentUser", "installerIcon": "icons/icon.ico", "installerHooks": "installer.nsh" }
+    }
+  }
+}

@@ -79,8 +79,15 @@ window.api.onProgress((p) => {
 })
 
 $('cancelBtn').addEventListener('click', () => { $('cancelBtn').disabled = true; window.api.cancel() })
-$('showBtn').addEventListener('click', () => window.api.showFile())
-$('folderBtn').addEventListener('click', async () => { $('folder').textContent = await window.api.chooseFolder() })
+$('showBtn').addEventListener('click', async () => {
+  const r = await window.api.showFile()
+  if (r.error) say(r.error, true)
+})
+$('folderBtn').addEventListener('click', async () => {
+  const r = await window.api.chooseFolder()
+  if (r.error) say(r.error, true)
+  else $('folder').textContent = r.value
+})
 $('updateBtn').addEventListener('click', async () => {
   setBusy(true)
   say('Updating the downloader...')
@@ -88,4 +95,4 @@ $('updateBtn').addEventListener('click', async () => {
   setBusy(false)
   say(r.error || 'The downloader is up to date.', !!r.error)
 })
-window.api.folder().then((f) => { $('folder').textContent = f })
+window.api.folder().then((r) => { $('folder').textContent = r.value })

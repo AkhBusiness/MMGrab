@@ -1,0 +1,17 @@
+// The page's only way to reach the app. Every call gives { value } or { error, cancelled }.
+const { invoke } = window.__TAURI__.core
+const call = (name, args) => invoke(name, args).then(
+  (value) => ({ value }),
+  (e) => (e && e.error ? e : { error: String(e) })
+)
+
+window.api = {
+  info: (link) => call('info', { link }),
+  download: (options) => call('download', options),
+  update: () => call('update'),
+  cancel: () => call('cancel'),
+  folder: () => call('folder'),
+  chooseFolder: () => call('choose_folder'),
+  showFile: () => call('show_file'),
+  onProgress: (fn) => window.__TAURI__.event.listen('progress', (e) => fn(e.payload))
+}

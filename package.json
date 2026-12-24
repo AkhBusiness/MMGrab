@@ -1,58 +1,15 @@
 {
   "name": "mmgrab",
-  "productName": "MMGrab",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "description": "Download video and audio from a link, on Windows",
-  "main": "src/main.js",
   "private": true,
   "scripts": {
-    "setup": "node scripts/fetch-tools.mjs",
-    "start": "electron .",
-    "dist": "electron-builder --win nsis"
-  },
-  "build": {
-    "appId": "app.mmgrab.desktop",
-    "files": [
-      "src/**/*"
-    ],
-    "extraResources": [
-      {
-        "from": "vendor",
-        "to": "vendor",
-        "filter": [
-          "*.exe",
-          "*.dll"
-        ]
-      },
-      {
-        "from": "licenses",
-        "to": "licenses"
-      }
-    ],
-    "electronLanguages": [
-      "en-US",
-      "ar"
-    ],
-    "win": {
-      "target": "nsis",
-      "icon": "build/icon.png"
-    },
-    "nsis": {
-      "oneClick": false,
-      "perMachine": false,
-      "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
-      "installerLanguages": [
-        "en_US"
-      ],
-      "artifactName": "MMGrab-Setup-${version}.${ext}"
-    },
-    "publish": null,
-    "afterPack": "scripts/after-pack.cjs"
+    "setup": "node common/scripts/fetch-tools.mjs vendor yt-dlp ffmpeg deno",
+    "ui": "node -e \"require('fs').cpSync('common/ui','src/common',{recursive:true})\"",
+    "start": "tauri dev",
+    "dist": "tauri build"
   },
   "devDependencies": {
-    "electron": "^45.8.2",
-    "electron-builder": "^26.18.0"
-  },
-  "author": "AkhBusiness"
+    "@tauri-apps/cli": "^2.13.1"
+  }
 }
