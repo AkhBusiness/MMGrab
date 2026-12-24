@@ -1,0 +1,36 @@
+{
+  "name": "mmgrab",
+  "productName": "MMGrab",
+  "version": "0.1.0",
+  "description": "Download video and audio from a link, on Windows",
+  "main": "src/main.js",
+  "private": true,
+  "scripts": {
+    "setup": "node scripts/fetch-tools.mjs",
+    "start": "electron .",
+    "dist": "electron-builder --win nsis"
+  },
+  "build": {
+    "appId": "app.mmgrab.desktop",
+    "files": [
+      "src/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "vendor",
+        "to": "vendor",
+        "filter": [
+          "*.exe"
+        ]
+      }
+    ],
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  }
+}

@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https:">
+<title>MMGrab</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <h1>MMGrab</h1>
+  <form id="find">
+    <label for="link">Video link</label>
+    <div class="row">
+      <input id="link" type="text" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off" spellcheck="false" autofocus>
+      <button id="findBtn" class="primary">Find video</button>
+    </div>
+  </form>
+
+  <p id="message" role="status" hidden></p>
+
+  <section id="video" hidden>
+    <div class="card">
+      <img id="thumb" alt="">
+      <div>
+        <h2 id="title" dir="auto"></h2>
+        <p id="meta" class="muted" dir="auto"></p>
+      </div>
+    </div>
+    <label for="format">Save as</label>
+    <div class="row">
+      <select id="format"></select>
+      <button id="downloadBtn" class="primary">Download</button>
+    </div>
+  </section>
+
+  <section id="progress" hidden>
+    <div class="row between"><span id="stage"></span><span id="detail" class="muted"></span></div>
+    <progress id="bar" max="100"></progress>
+    <button id="cancelBtn">Cancel</button>
+  </section>
+
+  <section id="done" hidden>
+    <p>Saved <strong id="file" dir="auto"></strong></p>
+    <button id="showBtn">Show in folder</button>
+  </section>
+</main>
+<footer>
+  <span class="muted">Saving to</span> <span id="folder" dir="auto"></span>
+  <button id="folderBtn">Change</button>
+  <button id="updateBtn" title="Use this if downloads stop working">Update downloader</button>
+</footer>
+<script src="renderer.js"></script>
+</body>
+</html>
