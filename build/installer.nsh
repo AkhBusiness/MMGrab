@@ -1,12 +1,10 @@
 ; Extra choices in the MMGrab installer. electron-builder picks this file up by its name.
 
-!define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
-
 !ifndef BUILD_UNINSTALLER
   Var wantDesktop
-  Var wantStartup
+  Var wantStartMenu
   Var desktopBox
-  Var startupBox
+  Var startMenuBox
 
   ; Always install for the current user, so no admin password is needed.
   !macro customInstallMode
@@ -15,16 +13,16 @@
 
   !macro customInit
     StrCpy $wantDesktop ${BST_CHECKED}
-    StrCpy $wantStartup ${BST_UNCHECKED}
+    StrCpy $wantStartMenu ${BST_CHECKED}
     ; When installing over an older copy, start from what the user has now.
     ReadRegStr $0 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
     ${if} $0 != ""
-    ${andIfNot} ${FileExists} "$DESKTOP\${SHORTCUT_NAME}.lnk"
-      StrCpy $wantDesktop ${BST_UNCHECKED}
-    ${endIf}
-    ReadRegStr $0 HKCU "${RUN_KEY}" "${PRODUCT_NAME}"
-    ${if} $0 != ""
-      StrCpy $wantStartup ${BST_CHECKED}
+      ${ifNot} ${FileExists} "$DESKTOP\${SHORTCUT_NAME}.lnk"
+        StrCpy $wantDesktop ${BST_UNCHECKED}
+      ${endIf}
+      ${ifNot} ${FileExists} "$SMPROGRAMS\${SHORTCUT_NAME}.lnk"
+        StrCpy $wantStartMenu ${BST_UNCHECKED}
+      ${endIf}
     ${endIf}
   !macroend
 
@@ -32,45 +30,43 @@
     Page custom choicesShow choicesLeave
 
     Function choicesShow
-      !insertmacro MUI_HEADER_TEXT "Shortcuts and startup" "Choose how you want to open ${PRODUCT_NAME}."
+      !insertmacro MUI_HEADER_TEXT "Shortcuts" "Choose where to add ${PRODUCT_NAME}."
       nsDialogs::Create 1018
       Pop $0
       ${NSD_CreateCheckbox} 0 0 100% 14u "Add a desktop shortcut"
       Pop $desktopBox
       ${NSD_SetState} $desktopBox $wantDesktop
-      ${NSD_CreateCheckbox} 0 20u 100% 14u "Open ${PRODUCT_NAME} when Windows starts"
-      Pop $startupBox
-      ${NSD_SetState} $startupBox $wantStartup
+      ${NSD_CreateCheckbox} 0 20u 100% 14u "Add to the Start menu"
+      Pop $startMenuBox
+      ${NSD_SetState} $startMenuBox $wantStartMenu
       nsDialogs::Show
     FunctionEnd
 
     Function choicesLeave
       ${NSD_GetState} $desktopBox $wantDesktop
-      ${NSD_GetState} $startupBox $wantStartup
+      ${NSD_GetState} $startMenuBox $wantStartMenu
     FunctionEnd
   !macroend
 
-  !macro customInstall
-    ${if} $wantDesktop == ${BST_CHECKED}
-      ${ifNot} ${FileExists} "$newDesktopLink"
-        CreateShortCut "$newDesktopLink" "$appExe" "" "$appExe" 0 "" "" "${APP_DESCRIPTION}"
+  !macro applyShortcut WANTED LINK
+    ${if} ${WANTED} == ${BST_CHECKED}
+      ${ifNot} ${FileExists} "${LINK}"
+        CreateShortCut "${LINK}" "$appExe" "" "$appExe" 0 "" "" "${APP_DESCRIPTION}"
         ClearErrors
-        WinShell::SetLnkAUMI "$newDesktopLink" "${APP_ID}"
+        WinShell::SetLnkAUMI "${LINK}" "${APP_ID}"
       ${endIf}
     ${else}
-      WinShell::UninstShortcut "$newDesktopLink"
-      Delete "$newDesktopLink"
-    ${endIf}
-    ${if} $wantStartup == ${BST_CHECKED}
-      WriteRegStr HKCU "${RUN_KEY}" "${PRODUCT_NAME}" '"$appExe"'
-    ${else}
-      DeleteRegValue HKCU "${RUN_KEY}" "${PRODUCT_NAME}"
+      WinShell::UninstShortcut "${LINK}"
+      Delete "${LINK}"
     ${endIf}
   !macroend
-!endif
 
-!macro customUnInstall
-  ${ifNot} ${isUpdated}
-    DeleteRegValue HKCU "${RUN_KEY}" "${PRODUCT_NAME}"
-  ${endIf}
-!macroend
+  !macro customInstall
+    !insertmacro applyShortcut $wantDesktop "$newDesktopLink"
+    !insertmacro applyShortcut $wantStartMenu "$newStartMenuLink"
+    ; The "Run MMGrab" box on the last page must work without the Start menu shortcut.
+    StrCpy $launchLink "$appExe"
+    ; Version 0.1.1 could open MMGrab with Windows. That option is gone, so undo it.
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCT_NAME}"
+  !macroend
+!endif

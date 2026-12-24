@@ -1,7 +1,7 @@
 {
   "name": "mmgrab",
   "productName": "MMGrab",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Download video and audio from a link, on Windows",
   "main": "src/main.js",
   "private": true,
