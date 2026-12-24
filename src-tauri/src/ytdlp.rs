@@ -3,9 +3,13 @@ use pmm_common::process::{Job, JobError};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        Mutex,
+    },
 };
 use url::Url;
 
@@ -62,20 +66,35 @@ pub struct Progress {
 
 pub struct YtDlp {
     tools: PathBuf,
+    /// The queue: one download at a time.
     job: Job,
-    /// The last video looked up: its link, and the file yt-dlp's answer is kept in.
-    found: Mutex<Option<String>>,
-    found_file: PathBuf,
+    /// Looking up a video for the page, which also works while something downloads.
+    find: Job,
+    /// Videos already looked up: the link, and the file yt-dlp's answer is kept in.
+    found: Mutex<HashMap<String, PathBuf>>,
+    found_dir: PathBuf,
+    found_count: AtomicU32,
 }
 
 impl YtDlp {
     pub fn new(tools: PathBuf) -> Self {
-        let found_file = std::env::temp_dir().join(format!("mmgrab-{}.json", std::process::id()));
-        Self { tools, job: Job::default(), found: Mutex::default(), found_file }
+        let found_dir = std::env::temp_dir().join(format!("mmgrab-{}", std::process::id()));
+        Self {
+            tools,
+            job: Job::default(),
+            find: Job::default(),
+            found: Mutex::default(),
+            found_dir,
+            found_count: AtomicU32::new(0),
+        }
+    }
+
+    fn run_as(&self, job: &Job, args: &[String], on_line: impl FnMut(&str)) -> Result<(), JobError> {
+        job.run(&self.tools.join("yt-dlp.exe"), args, on_line)
     }
 
     fn run(&self, args: &[String], on_line: impl FnMut(&str)) -> Result<(), JobError> {
-        self.job.run(&self.tools.join("yt-dlp.exe"), args, on_line)
+        self.run_as(&self.job, args, on_line)
     }
 
     fn base_args(&self) -> Vec<String> {
@@ -83,17 +102,22 @@ impl YtDlp {
         strings(&["--ignore-config", "--encoding", "utf-8", "--no-playlist", "--js-runtimes", &deno])
     }
 
-    pub fn info(&self, link: &str) -> Result<Video, Failure> {
+    /// `queued` is for a link the queue has reached, so that cancelling the queue's work stops it too.
+    pub fn info(&self, link: &str, queued: bool) -> Result<Video, Failure> {
         let link = check_url(link)?;
         let mut args = self.base_args();
         args.extend(strings(&["--flat-playlist", "-J", "--", &link]));
         let mut json = String::new();
-        self.run(&args, |line| json.push_str(line))?;
+        self.run_as(if queued { &self.job } else { &self.find }, &args, |line| json.push_str(line))?;
         let v: Value = serde_json::from_str(&json).map_err(|_| Failure::new("Could not read the video's details."))?;
         let video = read_video(&v, &link)?;
         // Keeping the answer means the download does not have to look the video up again.
-        let kept = fs::write(&self.found_file, &json).is_ok();
-        *self.found.lock().unwrap() = kept.then(|| video.url.clone());
+        let file = self.found_dir.join(format!("{}.json", self.found_count.fetch_add(1, Ordering::Relaxed)));
+        if fs::create_dir_all(&self.found_dir).and_then(|()| fs::write(&file, &json)).is_ok() {
+            if let Some(old) = self.found.lock().unwrap().insert(video.url.clone(), file) {
+                let _ = fs::remove_file(old);
+            }
+        }
         Ok(video)
     }
 
@@ -148,10 +172,12 @@ impl YtDlp {
             }
         };
         let by_link = || [args.clone(), strings(&["--", &link])].concat();
-        let known = self.found.lock().unwrap().as_deref() == Some(link.as_str());
-        let result = if known {
-            let saved = [args.clone(), strings(&["--load-info-json", &self.found_file.to_string_lossy()])].concat();
-            match self.run(&saved, &mut on_line) {
+        let known = self.found.lock().unwrap().remove(&link);
+        let result = if let Some(file) = known {
+            let saved = [args.clone(), strings(&["--load-info-json", &file.to_string_lossy()])].concat();
+            let result = self.run(&saved, &mut on_line);
+            let _ = fs::remove_file(file);
+            match result {
                 // The saved answer goes out of date after some hours, so look the video up again.
                 Err(JobError::Failed(_)) => self.run(&by_link(), &mut on_line),
                 other => other,
@@ -175,8 +201,9 @@ impl YtDlp {
     }
 
     pub fn close(&self) {
-        self.cancel();
-        let _ = fs::remove_file(&self.found_file);
+        self.job.cancel();
+        self.find.cancel();
+        let _ = fs::remove_dir_all(&self.found_dir);
     }
 }
 

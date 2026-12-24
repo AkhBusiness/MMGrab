@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <title>MMGrab</title>
 <link rel="stylesheet" href="common/theme.css">
+<link rel="stylesheet" href="app.css">
 </head>
 <body>
 <main>
@@ -11,7 +12,7 @@
   <form id="find">
     <label for="link">Link</label>
     <div class="row">
-      <input id="link" type="text" placeholder="YouTube, Instagram, TikTok, Facebook, X and more" autocomplete="off" spellcheck="false" autofocus>
+      <input id="link" type="text" placeholder="Paste one link, or several at once" autocomplete="off" spellcheck="false" autofocus>
       <button id="findBtn" class="primary">Find video</button>
     </div>
   </form>
@@ -33,15 +34,12 @@
     </div>
   </section>
 
-  <section id="progress" hidden>
-    <div class="row between"><span id="stage"></span><span id="detail" class="muted"></span></div>
-    <progress id="bar" max="100"></progress>
-    <button id="cancelBtn">Cancel</button>
-  </section>
-
-  <section id="done" hidden>
-    <p>Saved <strong id="file" dir="auto"></strong></p>
-    <button id="showBtn">Show in folder</button>
+  <section id="queue" hidden>
+    <div class="row between">
+      <h2>Queue</h2>
+      <button id="clearBtn">Clear finished</button>
+    </div>
+    <ul id="items"></ul>
   </section>
 </main>
 <footer>

@@ -6,12 +6,12 @@ const call = (name, args) => invoke(name, args).then(
 )
 
 window.api = {
-  info: (link) => call('info', { link }),
+  info: (link, queued = false) => call('info', { link, queued }),
   download: (options) => call('download', options),
   update: () => call('update'),
   cancel: () => call('cancel'),
   folder: () => call('folder'),
   chooseFolder: () => call('choose_folder'),
-  showFile: () => call('show_file'),
+  showFile: (id) => call('show_file', { id }),
   onProgress: (fn) => window.__TAURI__.event.listen('progress', (e) => fn(e.payload))
 }

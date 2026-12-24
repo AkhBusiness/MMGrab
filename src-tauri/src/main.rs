@@ -3,7 +3,7 @@
 mod ytdlp;
 
 use pmm_common::settings::Settings;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -13,7 +13,14 @@ use ytdlp::{Failure, Video, YtDlp};
 struct Shared {
     yt: YtDlp,
     settings: Settings,
-    last_file: Mutex<Option<PathBuf>>,
+    /// Every file saved since the app opened. The page knows them by their place in this list.
+    saved: Mutex<Vec<PathBuf>>,
+}
+
+#[derive(Serialize)]
+struct Saved {
+    id: usize,
+    names: Vec<String>,
 }
 
 fn save_folder(app: &AppHandle, shared: &Shared) -> PathBuf {
@@ -34,19 +41,20 @@ enum Kind {
 }
 
 #[tauri::command(async)]
-fn info(link: String, shared: State<Shared>) -> Result<Video, Failure> {
-    shared.yt.info(&link)
+fn info(link: String, queued: bool, shared: State<Shared>) -> Result<Video, Failure> {
+    shared.yt.info(&link, queued)
 }
 
 #[tauri::command(async)]
-fn download(url: String, kind: Kind, height: Option<u64>, app: AppHandle, shared: State<Shared>) -> Result<Vec<String>, Failure> {
+fn download(url: String, kind: Kind, height: Option<u64>, app: AppHandle, shared: State<Shared>) -> Result<Saved, Failure> {
     let folder = save_folder(&app, &shared);
     let files = shared.yt.download(&url, matches!(kind, Kind::Mp3), height, &folder, |p| {
         let _ = app.emit("progress", p);
     })?;
     let names = files.iter().map(|f| f.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
-    *shared.last_file.lock().unwrap() = files.into_iter().next_back();
-    Ok(names)
+    let mut saved = shared.saved.lock().unwrap();
+    saved.extend(files.into_iter().next_back());
+    Ok(Saved { id: saved.len() - 1, names })
 }
 
 #[tauri::command(async)]
@@ -79,8 +87,8 @@ fn choose_folder(window: tauri::WebviewWindow, shared: State<Shared>) -> Result<
 }
 
 #[tauri::command(async)]
-fn show_file(app: AppHandle, shared: State<Shared>) -> Result<(), Failure> {
-    match shared.last_file.lock().unwrap().as_ref() {
+fn show_file(id: usize, app: AppHandle, shared: State<Shared>) -> Result<(), Failure> {
+    match shared.saved.lock().unwrap().get(id) {
         Some(file) if file.exists() => {
             app.opener().reveal_item_in_dir(file).map_err(|_| Failure::new("Could not open the folder."))
         }
@@ -97,7 +105,7 @@ fn main() {
             app.manage(Shared {
                 yt: YtDlp::new(tools),
                 settings: Settings::new("MMGrab"),
-                last_file: Mutex::default(),
+                saved: Mutex::default(),
             });
             Ok(())
         })
