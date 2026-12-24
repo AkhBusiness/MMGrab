@@ -39,14 +39,14 @@ fn info(link: String, shared: State<Shared>) -> Result<Video, Failure> {
 }
 
 #[tauri::command(async)]
-fn download(url: String, kind: Kind, height: Option<u32>, app: AppHandle, shared: State<Shared>) -> Result<String, Failure> {
+fn download(url: String, kind: Kind, height: Option<u64>, app: AppHandle, shared: State<Shared>) -> Result<Vec<String>, Failure> {
     let folder = save_folder(&app, &shared);
-    let file = shared.yt.download(&url, matches!(kind, Kind::Mp3), height, &folder, |p| {
+    let files = shared.yt.download(&url, matches!(kind, Kind::Mp3), height, &folder, |p| {
         let _ = app.emit("progress", p);
     })?;
-    let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    *shared.last_file.lock().unwrap() = Some(file);
-    Ok(name)
+    let names = files.iter().map(|f| f.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
+    *shared.last_file.lock().unwrap() = files.into_iter().next_back();
+    Ok(names)
 }
 
 #[tauri::command(async)]

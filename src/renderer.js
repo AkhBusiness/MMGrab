@@ -29,14 +29,16 @@ $('find').addEventListener('submit', async (e) => {
   say('')
   video = r.value
   $('title').textContent = video.title
-  $('meta').textContent = [video.author, video.duration && clock(video.duration)].filter(Boolean).join(' · ')
+  $('meta').textContent = [video.author, video.count > 1 && `${video.count} videos`, video.duration && clock(video.duration)].filter(Boolean).join(' · ')
   $('thumb').hidden = !video.thumbnail
   if (video.thumbnail) $('thumb').src = video.thumbnail
-  const options = video.heights.map((h) => new Option(`MP4 video, ${NAMES[h]}`, h))
-  if (!options.length) options.push(new Option('MP4 video, best quality', 'best'))
-  options.push(new Option('MP3 audio only', 'mp3'))
+  const options = video.heights.map((h) => new Option(`MP4 video, ${NAMES[h] || `${h}p`}`, h))
+  if (!options.length && video.hasVideo) options.push(new Option('MP4 video, best quality', 'best'))
+  if (video.hasAudio) options.push(new Option('MP3 audio only', 'mp3'))
   $('format').replaceChildren(...options)
-  if (video.heights.includes(1080)) $('format').value = '1080'
+  // Start on Full HD, or the best quality below it.
+  const start = video.heights.find((h) => h <= 1080)
+  if (start) $('format').value = String(start)
   $('video').hidden = false
   $('downloadBtn').focus()
 })
@@ -57,7 +59,7 @@ $('downloadBtn').addEventListener('click', async () => {
   setBusy(false)
   if (r.cancelled) return say('Download cancelled.')
   if (r.error) return say(r.error, true)
-  $('file').textContent = r.value
+  $('file').textContent = r.value.length > 1 ? `${r.value.length} files` : r.value[0]
   $('done').hidden = false
   $('showBtn').scrollIntoView({ block: 'nearest' })
 })
@@ -68,7 +70,8 @@ window.api.onProgress((p) => {
     $('detail').textContent = ''
     return $('bar').removeAttribute('value')
   }
-  $('stage').textContent = p.stage === 'audio' ? 'Downloading audio' : 'Downloading video'
+  const part = p.count > 1 ? ` ${p.item} of ${p.count}` : ''
+  $('stage').textContent = (p.stage === 'audio' ? 'Downloading audio' : 'Downloading video') + part
   if (p.percent === null) $('bar').removeAttribute('value')
   else $('bar').value = p.percent
   $('detail').textContent = [
@@ -95,4 +98,7 @@ $('updateBtn').addEventListener('click', async () => {
   setBusy(false)
   say(r.error || 'The downloader is up to date.', !!r.error)
 })
+// Some sites do not let other apps show their pictures.
+$('thumb').addEventListener('error', () => { $('thumb').hidden = true })
+
 window.api.folder().then((r) => { $('folder').textContent = r.value })

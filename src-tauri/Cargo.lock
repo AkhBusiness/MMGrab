@@ -1879,7 +1879,7 @@ dependencies = [
 
 [[package]]
 name = "mmgrab"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "pmm-common",
  "serde",

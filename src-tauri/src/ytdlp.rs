@@ -9,8 +9,6 @@ use std::{
 };
 use url::Url;
 
-const HEIGHTS: [u32; 6] = [2160, 1440, 1080, 720, 480, 360];
-
 /// What the page shows when something does not work.
 #[derive(Debug, Serialize)]
 pub struct Failure {
@@ -36,18 +34,27 @@ impl From<JobError> for Failure {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Video {
     url: String,
     title: String,
     author: String,
     duration: f64,
     thumbnail: String,
-    heights: Vec<u32>,
+    /// How many videos the post holds.
+    count: usize,
+    has_video: bool,
+    has_audio: bool,
+    /// The qualities on offer, best first. For tall videos this is the width, as in "1080p".
+    heights: Vec<u64>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Progress {
     stage: &'static str,
+    /// Which video of the post this is, and out of how many. 0 when there is only one.
+    item: u32,
+    count: u32,
     percent: Option<f64>,
     speed: f64,
     eta: f64,
@@ -94,10 +101,10 @@ impl YtDlp {
         &self,
         link: &str,
         mp3: bool,
-        height: Option<u32>,
+        height: Option<u64>,
         folder: &Path,
         mut on_progress: impl FnMut(Progress),
-    ) -> Result<PathBuf, Failure> {
+    ) -> Result<Vec<PathBuf>, Failure> {
         let link = check_url(link)?;
         let mut args = self.base_args();
         args.extend(strings(&[
@@ -108,7 +115,7 @@ impl YtDlp {
             "--no-simulate",
             "--progress",
             "--progress-template",
-            "download:PROG|%(info.vcodec)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s",
+            "download:PROG|%(info.playlist_index)s|%(info.playlist_count)s|%(info.vcodec)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s",
             "--print",
             "post_process:POST|",
             "--print",
@@ -116,21 +123,26 @@ impl YtDlp {
             "-P",
             &folder.to_string_lossy(),
         ]));
+        let name = file_name(&link);
         if mp3 {
-            args.extend(strings(&["-f", "ba/b", "-x", "--audio-format", "mp3", "--audio-quality", "0", "-o", "%(title).150B.%(ext)s"]));
+            args.extend(strings(&["-f", sound_format(&link), "-x", "--audio-format", "mp3", "--audio-quality", "0"]));
+            args.extend(strings(&["-o", &format!("{name}.%(ext)s")]));
         } else {
-            let sort = match height {
-                Some(h) if HEIGHTS.contains(&h) => format!("res:{h},vcodec:h264,acodec:aac"),
-                _ => "res,vcodec:h264,acodec:aac".into(),
+            let (sort, label) = match height {
+                Some(h) => (format!("res:{h},vcodec:h264,acodec:aac"), format!(" [{h}p]")),
+                None => ("res,vcodec:h264,acodec:aac".into(), String::new()),
             };
             args.extend(strings(&["-f", "bv*+ba/b", "-S", &sort, "--merge-output-format", "mp4", "--remux-video", "mp4"]));
-            args.extend(strings(&["-o", "%(title).150B [%(height)sp].%(ext)s"]));
+            args.extend(strings(&["-o", &format!("{name}{label}.%(ext)s")]));
         }
 
-        let mut file = None;
+        let mut files: Vec<PathBuf> = Vec::new();
         let mut on_line = |line: &str| {
             if let Some(path) = line.strip_prefix("FILE|") {
-                file = Some(PathBuf::from(path));
+                let path = PathBuf::from(path);
+                if !files.contains(&path) {
+                    files.push(path);
+                }
             } else if let Some(p) = read_progress(line) {
                 on_progress(p);
             }
@@ -148,7 +160,10 @@ impl YtDlp {
             self.run(&by_link(), &mut on_line)
         };
         result?;
-        file.ok_or_else(|| Failure::new("The download finished but no file was saved."))
+        if files.is_empty() {
+            return Err(Failure::new("The download finished but no file was saved."));
+        }
+        Ok(files)
     }
 
     pub fn update(&self) -> Result<(), Failure> {
@@ -177,39 +192,103 @@ fn check_url(text: &str) -> Result<String, Failure> {
     }
 }
 
-fn read_video(v: &Value, link: &str) -> Result<Video, Failure> {
-    if v["_type"] == "playlist" {
-        return Err(Failure::new("This is a playlist or channel. Paste the link of a single video."));
+fn is_on(link: &str, site: &str) -> bool {
+    let url = Url::parse(link).ok();
+    let host = url.as_ref().and_then(Url::host_str).unwrap_or_default();
+    host.strip_suffix(site).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+}
+
+/// Sound on its own is the smaller download. On TikTok, though, that is only the background song,
+/// so there the sound is taken from the video.
+fn sound_format(link: &str) -> &'static str {
+    if is_on(link, "tiktok.com") {
+        "b/ba"
+    } else {
+        "ba/b"
     }
-    if v["is_live"] == true {
+}
+
+/// The file name without its ending. YouTube titles are clear enough on their own, but other sites
+/// give many posts the same title ("Video by name"), so those need the post's id as well.
+fn file_name(link: &str) -> &'static str {
+    if is_on(link, "youtu.be") || is_on(link, "youtube.com") {
+        "%(title).150B"
+    } else {
+        "%(title).120B [%(id)s]"
+    }
+}
+
+fn qualities(formats: &[&Value]) -> Vec<u64> {
+    let mut all: Vec<u64> = formats
+        .iter()
+        .filter(|f| f["vcodec"] != "none")
+        .filter_map(|f| match (f["width"].as_u64(), f["height"].as_u64()) {
+            (Some(w), Some(h)) => Some(w.min(h)),
+            (None, h) => h,
+            _ => None,
+        })
+        .filter(|h| *h > 0)
+        .collect();
+    all.sort_unstable_by(|a, b| b.cmp(a));
+    all.dedup();
+    // Hide the tiny ones when there is something better.
+    if all.first().is_some_and(|best| *best >= 360) {
+        all.retain(|h| *h >= 360);
+    }
+    all
+}
+
+fn read_video(v: &Value, link: &str) -> Result<Video, Failure> {
+    // One post can hold several videos. Those come with all their details; the videos of a real
+    // playlist or channel are only links.
+    let videos: Vec<&Value> = if v["_type"] == "playlist" {
+        let entries: Vec<&Value> = v["entries"].as_array().into_iter().flatten().filter(|e| !e.is_null()).collect();
+        if entries.iter().any(|e| e["_type"].as_str().is_some_and(|t| t.starts_with("url"))) {
+            return Err(Failure::new("This is a playlist or channel. Paste the link of a single video."));
+        }
+        entries
+    } else {
+        vec![v]
+    };
+    let Some(first) = videos.first() else {
+        return Err(Failure::new("There is no video in this post."));
+    };
+    if videos.iter().any(|v| v["is_live"] == true) {
         return Err(Failure::new("This is a live stream. Try again once it has ended."));
     }
-    let text = |keys: &[&str]| keys.iter().find_map(|k| v[*k].as_str().filter(|s| !s.is_empty())).unwrap_or("").to_owned();
-    let formats = v["formats"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let max = formats.iter().filter(|f| f["vcodec"] != "none").filter_map(|f| f["height"].as_u64()).max().unwrap_or(0);
+    let find = |v: &Value, keys: &[&str]| keys.iter().find_map(|k| v[*k].as_str().filter(|s| !s.is_empty())).map(str::to_owned);
+    let text = |keys: &[&str]| find(v, keys).or_else(|| find(first, keys)).unwrap_or_default();
+    let formats: Vec<&Value> = videos.iter().filter_map(|v| v["formats"].as_array()).flatten().collect();
+    // Sites often leave the codecs out, so only "none" means it is missing for sure.
+    let has = |codec: &str| formats.is_empty() || formats.iter().any(|f| f[codec] != "none");
     let page = text(&["webpage_url"]);
     let title = text(&["title"]);
     Ok(Video {
         url: if page.is_empty() { link.to_owned() } else { check_url(&page)? },
         title: if title.is_empty() { "Untitled".into() } else { title },
         author: text(&["uploader", "channel"]),
-        duration: v["duration"].as_f64().unwrap_or(0.0),
+        duration: if videos.len() == 1 { first["duration"].as_f64().unwrap_or(0.0) } else { 0.0 },
         thumbnail: text(&["thumbnail"]),
-        heights: HEIGHTS.into_iter().filter(|h| u64::from(*h) <= max).collect(),
+        count: videos.len(),
+        has_video: has("vcodec"),
+        has_audio: has("acodec"),
+        heights: qualities(&formats),
     })
 }
 
 fn read_progress(line: &str) -> Option<Progress> {
     if line.starts_with("POST|") {
-        return Some(Progress { stage: "finishing", percent: None, speed: 0.0, eta: 0.0 });
+        return Some(Progress { stage: "finishing", item: 0, count: 0, percent: None, speed: 0.0, eta: 0.0 });
     }
     let parts: Vec<&str> = line.strip_prefix("PROG|")?.split('|').collect();
-    let [vcodec, done, total, estimate, speed, eta] = parts[..] else { return None };
+    let [item, count, vcodec, done, total, estimate, speed, eta] = parts[..] else { return None };
     // Unknown values arrive as "NA".
     let num = |s: &str| s.parse::<f64>().ok().filter(|n| n.is_finite()).unwrap_or(0.0);
     let size = if num(total) > 0.0 { num(total) } else { num(estimate) };
     Some(Progress {
         stage: if vcodec == "none" { "audio" } else { "video" },
+        item: num(item) as u32,
+        count: num(count) as u32,
         percent: (size > 0.0).then(|| (num(done) / size * 100.0).min(100.0)),
         speed: num(speed),
         eta: num(eta),
@@ -229,8 +308,18 @@ fn friendly(stderr: &str) -> String {
         "No downloadable media was found at this link."
     } else if has(&["private video"]) {
         "This video is private."
+    } else if has(&["blocked from accessing"]) {
+        "This post is blocked for your connection or country."
+    } else if has(&["no video in this", "no video could be found", "there is no video"]) {
+        "There is no video in this post."
+    } else if has(&["audio codec", "does not contain any stream"]) {
+        "This video has no sound, so there is nothing to save as MP3."
     } else if has(&["not a bot"]) {
         "YouTube is asking for a sign-in to prove you are not a bot. Try again later."
+    } else if has(&["logged-in", "logged in", "log in", "login", "sign in", "authentication", "--cookies"]) {
+        "This needs a sign-in on the site. MMGrab can only download public posts."
+    } else if has(&["unable to extract", "please report this issue"]) {
+        "MMGrab could not read this page. Paste the link of one post. If it still fails, try \"Update downloader\"."
     } else if has(&["getaddrinfo", "timed out", "unable to connect"]) {
         "Could not connect. Check your internet connection."
     } else if has(&["http error 403", "signature", "nsig"]) {
@@ -257,9 +346,9 @@ mod tests {
 
     #[test]
     fn progress_lines() {
-        let p = read_progress("PROG|none|50|NA|200|10.5|NA").unwrap();
-        assert_eq!(p, Progress { stage: "audio", percent: Some(25.0), speed: 10.5, eta: 0.0 });
-        assert_eq!(read_progress("PROG|avc1|50|NA|NA|NA|NA").unwrap().percent, None);
+        let p = read_progress("PROG|2|3|none|50|NA|200|10.5|NA").unwrap();
+        assert_eq!(p, Progress { stage: "audio", item: 2, count: 3, percent: Some(25.0), speed: 10.5, eta: 0.0 });
+        assert_eq!(read_progress("PROG|NA|NA|avc1|50|NA|NA|NA|NA").unwrap().percent, None);
         assert_eq!(read_progress("POST|").unwrap().stage, "finishing");
         assert_eq!(read_progress("anything else"), None);
     }
@@ -267,15 +356,42 @@ mod tests {
     #[test]
     fn videos_and_playlists() {
         let v = json!({ "title": "T", "channel": "C", "webpage_url": "https://x.test/1", "duration": 5,
-            "formats": [{ "vcodec": "none", "height": 9999 }, { "vcodec": "avc1", "height": 720 }] });
+            "formats": [{ "vcodec": "none", "height": 9999 }, { "vcodec": "avc1", "height": 720, "acodec": "none" },
+            { "vcodec": "avc1", "height": 144 }] });
         let video = read_video(&v, "https://x.test/").unwrap();
-        assert_eq!((video.heights, video.author.as_str()), (vec![720, 480, 360], "C"));
-        assert!(read_video(&json!({ "_type": "playlist" }), "https://x.test/").is_err());
+        assert_eq!((video.heights, video.author.as_str(), video.count), (vec![720], "C", 1));
+        let list = json!({ "_type": "playlist", "entries": [{ "_type": "url", "url": "https://x.test/1" }] });
+        assert!(read_video(&list, "https://x.test/").err().unwrap().error.contains("playlist"));
+        assert!(read_video(&json!({ "_type": "playlist", "entries": [] }), "https://x.test/").is_err());
+    }
+
+    #[test]
+    fn posts_from_other_sites() {
+        // Tall videos count by their width.
+        let tall = json!({ "formats": [{ "width": 1080, "height": 1920 }, { "width": 576, "height": 1024 }] });
+        assert_eq!(read_video(&tall, "https://x.test/").unwrap().heights, [1080, 576]);
+        let sound = json!({ "formats": [{ "vcodec": "none", "acodec": "mp4a" }] });
+        let sound = read_video(&sound, "https://x.test/").unwrap();
+        assert!(!sound.has_video && sound.has_audio && sound.heights.is_empty());
+        let one = json!({ "title": "A", "duration": 9, "formats": [{ "height": 640, "acodec": "none" }] });
+        let post = json!({ "_type": "playlist", "title": "Post", "entries": [one, one] });
+        let post = read_video(&post, "https://x.test/p").unwrap();
+        assert_eq!((post.count, post.title.as_str(), post.has_audio, post.duration), (2, "Post", false, 0.0));
+    }
+
+    #[test]
+    fn file_names() {
+        assert_eq!(file_name("https://www.youtube.com/watch?v=a"), "%(title).150B");
+        assert!(file_name("https://www.instagram.com/p/a/").contains("%(id)s"));
+        assert!(file_name("https://notyoutube.com/a").contains("%(id)s"));
+        assert_eq!(sound_format("https://www.tiktok.com/@a/video/1"), "b/ba");
+        assert_eq!(sound_format("https://youtu.be/a"), "ba/b");
     }
 
     #[test]
     fn messages() {
         assert_eq!(friendly("WARNING: x\nERROR: [youtube] abc: Private video. Sign in"), "This video is private.");
+        assert!(friendly("ERROR: [Reddit] a: Account authentication is required. Use --cookies").contains("sign-in"));
         assert_eq!(friendly("ERROR: [x] odd problem"), "odd problem");
         assert_eq!(friendly(""), "Something went wrong.");
     }
