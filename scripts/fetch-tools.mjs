@@ -28,15 +28,17 @@ if (!existsSync(join(vendor, 'yt-dlp.exe'))) {
   writeFileSync(join(vendor, 'yt-dlp.exe'), await getVerified(base, 'yt-dlp.exe', 'SHA2-256SUMS'))
 }
 
-if (!existsSync(join(vendor, 'ffmpeg.exe')) || !existsSync(join(vendor, 'ffprobe.exe'))) {
-  const base = 'https://github.com/yt-dlp/FFmpeg-Builds/releases/latest/download'
-  const name = 'ffmpeg-master-latest-win64-gpl'
+// The "shared" build keeps the code ffmpeg and ffprobe have in common in DLLs, so it is half the size.
+if (!readdirSync(vendor).some((f) => /^avcodec-.*\.dll$/.test(f))) {
+  const base = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest'
+  const name = 'ffmpeg-n9.1-latest-win64-lgpl-shared-9.1'
   const tmp = join(vendor, 'tmp')
   mkdirSync(tmp, { recursive: true })
   writeFileSync(join(tmp, 'ffmpeg.zip'), await getVerified(base, `${name}.zip`, 'checksums.sha256'))
   // Windows' own tar can read zip files.
   execFileSync(join(process.env.SystemRoot, 'System32', 'tar.exe'), ['-xf', 'ffmpeg.zip'], { cwd: tmp })
-  for (const exe of ['ffmpeg.exe', 'ffprobe.exe']) copyFileSync(join(tmp, name, 'bin', exe), join(vendor, exe))
+  const bin = join(tmp, name, 'bin')
+  for (const file of readdirSync(bin)) if (file !== 'ffplay.exe') copyFileSync(join(bin, file), join(vendor, file))
   rmSync(tmp, { recursive: true, force: true })
 }
 console.log('Ready:', readdirSync(vendor).join(', '))

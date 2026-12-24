@@ -1,7 +1,7 @@
 {
   "name": "mmgrab",
   "productName": "MMGrab",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Download video and audio from a link, on Windows",
   "main": "src/main.js",
   "private": true,
@@ -20,7 +20,8 @@
         "from": "vendor",
         "to": "vendor",
         "filter": [
-          "*.exe"
+          "*.exe",
+          "*.dll"
         ]
       },
       {
@@ -46,7 +47,8 @@
       ],
       "artifactName": "MMGrab-Setup-${version}.${ext}"
     },
-    "publish": null
+    "publish": null,
+    "afterPack": "scripts/after-pack.cjs"
   },
   "devDependencies": {
     "electron": "^45.8.2",
