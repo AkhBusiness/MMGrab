@@ -51,6 +51,7 @@ $('downloadBtn').addEventListener('click', async () => {
   $('detail').textContent = ''
   $('cancelBtn').disabled = false
   $('progress').hidden = false
+  $('cancelBtn').scrollIntoView({ block: 'nearest' })
   const r = await window.api.download({ url: video.url, kind: choice === 'mp3' ? 'mp3' : 'mp4', height: Number(choice) || null })
   $('progress').hidden = true
   setBusy(false)
@@ -58,6 +59,7 @@ $('downloadBtn').addEventListener('click', async () => {
   if (r.error) return say(r.error, true)
   $('file').textContent = r.value
   $('done').hidden = false
+  $('showBtn').scrollIntoView({ block: 'nearest' })
 })
 
 window.api.onProgress((p) => {

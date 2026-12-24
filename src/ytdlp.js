@@ -84,7 +84,7 @@ class YtDlp {
       '--ffmpeg-location', this.tools.ffmpegDir,
       '--windows-filenames', '--newline', '--no-simulate', '--progress',
       '--progress-template', 'download:PROG|%(info.vcodec)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s',
-      '--progress-template', 'postprocess:POST|',
+      '--print', 'post_process:POST|',
       '--print', 'after_move:FILE|%(filepath)s',
       '-P', folder]
     if (kind === 'mp3') {
