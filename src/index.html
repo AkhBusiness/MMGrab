@@ -32,12 +32,16 @@
       <select id="format"></select>
       <button id="downloadBtn" class="primary">Download</button>
     </div>
+    <p id="inList" hidden>This video is part of a playlist. <button id="listBtn" type="button">Get the whole playlist</button></p>
   </section>
 
   <section id="queue" hidden>
     <div class="row between">
       <h2>Queue</h2>
-      <button id="clearBtn">Clear finished</button>
+      <div class="actions">
+        <button id="stopBtn">Stop all</button>
+        <button id="clearBtn">Clear finished</button>
+      </div>
     </div>
     <ul id="items"></ul>
   </section>

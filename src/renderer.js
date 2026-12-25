@@ -19,14 +19,14 @@ function linksIn(text) {
 
 // ---- Choosing what to download ----
 
-let chosen = null // { video } for one link that was looked up, or { links } for several
+let chosen = null // { video } for one link that was looked up, or { items, folder } for several
 let finding = false
 let updating = false
 
 function refreshButtons() {
   $('link').disabled = $('findBtn').disabled = finding || updating
-  $('downloadBtn').disabled = updating
-  $('downloadBtn').textContent = running || chosen?.links ? 'Add to queue' : 'Download'
+  $('downloadBtn').disabled = $('listBtn').disabled = updating
+  $('downloadBtn').textContent = running || chosen?.items ? 'Add to queue' : 'Download'
   // Updating replaces the downloader, so it has to wait until nothing uses it.
   $('updateBtn').disabled = finding || updating || running
 }
@@ -39,26 +39,51 @@ function showChoice(choice, title, meta, picture, options, start) {
   if (picture) $('thumb').src = picture
   $('format').replaceChildren(...options.map(([text, value]) => new Option(text, value)))
   if (start) $('format').value = String(start)
+  $('inList').hidden = !choice.list
   $('video').hidden = false
   refreshButtons()
   $('downloadBtn').focus()
 }
 
+// The same setting for many videos, whose real qualities are not known yet.
+function showGroup(choice, title, meta) {
+  const heights = Object.keys(NAMES).map(Number).sort((a, b) => b - a)
+  const options = heights.map((h) => [`MP4 video, up to ${nameOf(h)}`, h])
+  showChoice(choice, title, meta, '', [...options, ['MP3 audio only', 'mp3']], 1080)
+}
+
 function showMany(links) {
   say('')
   $('link').value = ''
-  const heights = Object.keys(NAMES).map(Number).sort((a, b) => b - a)
-  const options = heights.map((h) => [`MP4 video, up to ${nameOf(h)}`, h])
-  showChoice({ links }, `${links.length} links`, 'They all get the same setting.', '', [...options, ['MP3 audio only', 'mp3']], 1080)
+  showGroup({ items: links.map((url) => ({ url, title: url })) }, `${links.length} links`, 'They all get the same setting.')
 }
 
-function showOne(video) {
+function showPlaylist(list) {
+  const videos = list.videos.length, listed = videos + list.skipped
+  const meta = [
+    list.author,
+    list.total > listed ? `the first ${videos} of ${list.total} videos` : `${videos} ${videos === 1 ? 'video' : 'videos'}`,
+    list.skipped && `${list.skipped} private or deleted`
+  ]
+  showGroup({ items: list.videos, folder: list.title || 'Playlist' }, list.title || 'Playlist', meta.filter(Boolean).join(' · '))
+}
+
+// The playlist a video link was copied from. Mixes (RD) never end, and WL and LL are private to you.
+function listOf(link) {
+  try {
+    const url = new URL(link)
+    const id = url.searchParams.get('list')
+    return /(^|\.)(youtube\.com|youtu\.be)$/.test(url.hostname) && id && !/^(RD|WL|LL)/.test(id) ? id : null
+  } catch { return null }
+}
+
+function showOne(video, link) {
   const options = video.heights.map((h) => [`MP4 video, ${nameOf(h)}`, h])
   if (!options.length && video.hasVideo) options.push(['MP4 video, best quality', 'best'])
   if (video.hasAudio) options.push(['MP3 audio only', 'mp3'])
   const meta = [video.author, video.count > 1 && `${video.count} videos`, video.duration && clock(video.duration)]
   // Start on Full HD, or the best quality below it.
-  showChoice({ video }, video.title, meta.filter(Boolean).join(' · '), video.thumbnail, options, video.heights.find((h) => h <= 1080))
+  showChoice({ video, list: listOf(link) }, video.title, meta.filter(Boolean).join(' · '), video.thumbnail, options, video.heights.find((h) => h <= 1080))
 }
 
 $('link').addEventListener('paste', (e) => {
@@ -68,33 +93,44 @@ $('link').addEventListener('paste', (e) => {
   showMany(links)
 })
 
-$('find').addEventListener('submit', async (e) => {
+$('find').addEventListener('submit', (e) => {
   e.preventDefault()
   const text = $('link').value.trim()
   if (!text) return say('Paste a link first.', true)
   const links = linksIn(text)
   if (links.length > 1) return showMany(links)
+  lookUp(links[0] || text)
+})
+
+$('listBtn').addEventListener('click', () => {
+  const link = `https://www.youtube.com/playlist?list=${encodeURIComponent(chosen.list)}`
+  $('link').value = link
+  lookUp(link)
+})
+
+async function lookUp(link) {
   $('video').hidden = true
   chosen = null
   finding = true
   refreshButtons()
   say('Looking for the video...')
-  const r = await window.api.info(links[0] || text)
+  const r = await window.api.info(link)
   finding = false
   refreshButtons()
   if (r.error) return say(r.error, true)
   say('')
-  showOne(r.value)
-})
+  if (r.value.playlist) showPlaylist(r.value.playlist)
+  else showOne(r.value.video, link)
+}
 
 $('downloadBtn').addEventListener('click', () => {
   const want = $('format').value
-  const wanted = chosen.links
-    ? chosen.links.map((url) => ({ url, title: url, want }))
+  const wanted = chosen.items
+    ? chosen.items.map((i) => ({ url: i.url, title: i.title, folder: chosen.folder, want }))
     : [{ url: chosen.video.url, title: chosen.video.title, video: chosen.video, want }]
-  const added = wanted.filter((w) => !queue.some((i) => i.url === w.url && i.want === w.want && ['waiting', 'active'].includes(i.state)))
+  const added = wanted.filter((w) => !queue.some((i) => i.url === w.url && i.want === w.want && i.folder === w.folder && ['waiting', 'active'].includes(i.state)))
   added.forEach(addItem)
-  say(added.length === wanted.length ? '' : added.length ? 'Links already in the queue were left out.' : 'That is already in the queue.')
+  say(added.length === wanted.length ? '' : added.length ? 'Videos already in the queue were left out.' : 'That is already in the queue.')
   chosen = null
   $('video').hidden = true
   $('link').value = ''
@@ -151,9 +187,14 @@ function setState(item, state, text) {
   refreshQueue()
 }
 
+// Items that failed stay on the list until they are tried again or removed.
+const isOver = (i) => i.state === 'done' || i.status.textContent === 'Cancelled'
+
 function refreshQueue() {
   $('queue').hidden = !queue.length
-  $('clearBtn').hidden = !queue.some((i) => i.state === 'done')
+  $('clearBtn').hidden = !queue.some(isOver)
+  // One waiting or running item has its own button for this.
+  $('stopBtn').hidden = queue.filter((i) => ['waiting', 'active'].includes(i.state)).length < 2
 }
 
 function remove(item) {
@@ -178,7 +219,11 @@ async function show(item) {
   if (r.error) say(r.error, true)
 }
 
-$('clearBtn').addEventListener('click', () => queue.filter((i) => i.state === 'done').forEach(remove))
+$('stopBtn').addEventListener('click', () => {
+  queue.filter((i) => i.state === 'waiting').forEach((i) => setState(i, 'failed', 'Cancelled'))
+  queue.filter((i) => i.state === 'active').forEach(cancel)
+})
+$('clearBtn').addEventListener('click', () => queue.filter(isOver).forEach(remove))
 
 // Turns "up to 1080p" into something this video really has.
 function settle(video, want) {
@@ -194,14 +239,14 @@ async function download(item) {
   if (!item.video) {
     const r = await window.api.info(item.url, true)
     if (r.error) return r
-    item.video = r.value
-    item.title = r.value.title
+    item.video = r.value.video
+    item.title = item.video.title
     setState(item, 'active', 'Starting...')
   }
   if (item.stop) return { cancelled: true }
   const choice = settle(item.video, item.want)
   if (choice.error) return choice
-  return window.api.download({ url: item.video.url, kind: choice.kind, height: choice.height ?? null })
+  return window.api.download({ url: item.video.url, kind: choice.kind, height: choice.height ?? null, subfolder: item.folder ?? null })
 }
 
 async function work() {

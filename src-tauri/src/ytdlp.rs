@@ -13,6 +13,9 @@ use std::{
 };
 use url::Url;
 
+/// More than this from one playlist would be too much for the list on the page.
+const MAX_PLAYLIST: usize = 1000;
+
 /// What the page shows when something does not work.
 #[derive(Debug, Serialize)]
 pub struct Failure {
@@ -51,6 +54,30 @@ pub struct Video {
     has_audio: bool,
     /// The qualities on offer, best first. For tall videos this is the width, as in "1080p".
     heights: Vec<u64>,
+}
+
+#[derive(Serialize)]
+pub struct Playlist {
+    title: String,
+    author: String,
+    videos: Vec<PlaylistVideo>,
+    /// Private or deleted videos, which cannot be downloaded.
+    skipped: usize,
+    /// How many videos YouTube says there are.
+    total: u64,
+}
+
+#[derive(Serialize)]
+pub struct PlaylistVideo {
+    url: String,
+    title: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Found {
+    Video(Video),
+    Playlist(Playlist),
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -103,13 +130,17 @@ impl YtDlp {
     }
 
     /// `queued` is for a link the queue has reached, so that cancelling the queue's work stops it too.
-    pub fn info(&self, link: &str, queued: bool) -> Result<Video, Failure> {
+    pub fn info(&self, link: &str, queued: bool) -> Result<Found, Failure> {
         let link = check_url(link)?;
         let mut args = self.base_args();
-        args.extend(strings(&["--flat-playlist", "-J", "--", &link]));
+        args.extend(strings(&["--flat-playlist", "--playlist-end", &MAX_PLAYLIST.to_string(), "-J", "--", &link]));
         let mut json = String::new();
         self.run_as(if queued { &self.job } else { &self.find }, &args, |line| json.push_str(line))?;
         let v: Value = serde_json::from_str(&json).map_err(|_| Failure::new("Could not read the video's details."))?;
+        if let Some(playlist) = read_playlist(&v) {
+            // Playlists are added to the queue as separate videos, so the queue itself never meets one.
+            return if queued { Err(Failure::new(PLAYLIST_ALONE)) } else { playlist.map(Found::Playlist) };
+        }
         let video = read_video(&v, &link)?;
         // Keeping the answer means the download does not have to look the video up again.
         let file = self.found_dir.join(format!("{}.json", self.found_count.fetch_add(1, Ordering::Relaxed)));
@@ -118,18 +149,25 @@ impl YtDlp {
                 let _ = fs::remove_file(old);
             }
         }
-        Ok(video)
+        Ok(Found::Video(video))
     }
 
+    /// `subfolder` is the name of the playlist the video came from, if any.
+    #[allow(clippy::too_many_arguments)]
     pub fn download(
         &self,
         link: &str,
         mp3: bool,
         height: Option<u64>,
         folder: &Path,
+        subfolder: Option<&str>,
         mut on_progress: impl FnMut(Progress),
     ) -> Result<Vec<PathBuf>, Failure> {
         let link = check_url(link)?;
+        let folder = match subfolder {
+            Some(name) => folder.join(folder_name(name)),
+            None => folder.to_owned(),
+        };
         let mut args = self.base_args();
         args.extend(strings(&[
             "--ffmpeg-location",
@@ -265,13 +303,58 @@ fn qualities(formats: &[&Value]) -> Vec<u64> {
     all
 }
 
+const NO_CHANNELS: &str =
+    "MMGrab cannot download whole channels, or playlists from this site. Paste the link of one video or a YouTube playlist.";
+const PLAYLIST_ALONE: &str = "This is a playlist. Paste its link on its own to add all its videos.";
+
+/// None when this is not a YouTube playlist.
+fn read_playlist(v: &Value) -> Option<Result<Playlist, Failure>> {
+    let entries = v["entries"].as_array()?;
+    let is_list = v["webpage_url"].as_str().and_then(|u| Url::parse(u).ok()).is_some_and(|u| u.query_pairs().any(|(k, _)| k == "list"));
+    if v["_type"] != "playlist" || v["extractor_key"] != "YoutubeTab" || !is_list {
+        return None;
+    }
+    let text = |v: &Value, key: &str| v[key].as_str().unwrap_or_default().to_owned();
+    let videos: Vec<PlaylistVideo> = entries
+        .iter()
+        .map(|e| PlaylistVideo { url: text(e, "url"), title: text(e, "title") })
+        .filter(|e| check_url(&e.url).is_ok() && !matches!(e.title.as_str(), "" | "[Private video]" | "[Deleted video]"))
+        .collect();
+    if videos.is_empty() {
+        return Some(Err(Failure::new("There are no videos to download in this playlist.")));
+    }
+    Some(Ok(Playlist {
+        title: text(v, "title"),
+        author: text(v, "channel"),
+        skipped: entries.len() - videos.len(),
+        total: v["playlist_count"].as_u64().unwrap_or(entries.len() as u64),
+        videos,
+    }))
+}
+
+/// Makes a playlist's name safe to use as a folder name on Windows.
+fn folder_name(name: &str) -> String {
+    // yt-dlp fills in %NAME% and $NAME in folders, so those signs go too.
+    let clean: String = name.chars().map(|c| if c.is_control() || "<>:\"/\\|?*%$".contains(c) { '_' } else { c }).take(80).collect();
+    let clean = clean.trim().trim_end_matches(['.', ' ']);
+    let base = clean.split('.').next().unwrap_or_default().trim_end().to_uppercase();
+    let numbered = |p: &str| base.strip_prefix(p).is_some_and(|n| n.len() == 1 && n != "0" && n.parse::<u8>().is_ok());
+    if clean.is_empty() {
+        "Playlist".into()
+    } else if matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT") {
+        format!("_{clean}")
+    } else {
+        clean.into()
+    }
+}
+
 fn read_video(v: &Value, link: &str) -> Result<Video, Failure> {
     // One post can hold several videos. Those come with all their details; the videos of a real
     // playlist or channel are only links.
     let videos: Vec<&Value> = if v["_type"] == "playlist" {
         let entries: Vec<&Value> = v["entries"].as_array().into_iter().flatten().filter(|e| !e.is_null()).collect();
         if entries.iter().any(|e| e["_type"].as_str().is_some_and(|t| t.starts_with("url"))) {
-            return Err(Failure::new("This is a playlist or channel. Paste the link of a single video."));
+            return Err(Failure::new(NO_CHANNELS));
         }
         entries
     } else {
@@ -280,6 +363,9 @@ fn read_video(v: &Value, link: &str) -> Result<Video, Failure> {
     let Some(first) = videos.first() else {
         return Err(Failure::new("There is no video in this post."));
     };
+    if videos.iter().any(|v| v["_type"] == "playlist") {
+        return Err(Failure::new(NO_CHANNELS));
+    }
     if videos.iter().any(|v| v["is_live"] == true) {
         return Err(Failure::new("This is a live stream. Try again once it has ended."));
     }
@@ -349,6 +435,8 @@ fn friendly(stderr: &str) -> String {
         "MMGrab could not read this page. Paste the link of one post. If it still fails, try \"Update downloader\"."
     } else if has(&["getaddrinfo", "timed out", "unable to connect"]) {
         "Could not connect. Check your internet connection."
+    } else if has(&["http error 400", "http error 404", "does not exist"]) {
+        "Nothing was found at this link. Check that it is complete."
     } else if has(&["http error 403", "signature", "nsig"]) {
         "The site refused the download. Try \"Update downloader\", then try again."
     } else if raw.is_empty() {
@@ -388,8 +476,33 @@ mod tests {
         let video = read_video(&v, "https://x.test/").unwrap();
         assert_eq!((video.heights, video.author.as_str(), video.count), (vec![720], "C", 1));
         let list = json!({ "_type": "playlist", "entries": [{ "_type": "url", "url": "https://x.test/1" }] });
-        assert!(read_video(&list, "https://x.test/").err().unwrap().error.contains("playlist"));
+        assert!(read_video(&list, "https://x.test/").err().unwrap().error.contains("playlists from this site"));
         assert!(read_video(&json!({ "_type": "playlist", "entries": [] }), "https://x.test/").is_err());
+    }
+
+    #[test]
+    fn playlists() {
+        let list = json!({ "_type": "playlist", "extractor_key": "YoutubeTab", "title": "P", "channel": "C", "playlist_count": 3,
+            "webpage_url": "https://www.youtube.com/playlist?list=PL1", "entries": [
+            { "_type": "url", "url": "https://www.youtube.com/watch?v=1", "title": "One" },
+            { "_type": "url", "url": "https://www.youtube.com/watch?v=2", "title": null },
+            { "_type": "url", "url": "https://www.youtube.com/watch?v=3", "title": "[Private video]" }] });
+        let p = read_playlist(&list).unwrap().unwrap();
+        assert_eq!((p.videos.len(), p.skipped, p.total, p.videos[0].title.as_str()), (1, 2, 3, "One"));
+        let channel = json!({ "_type": "playlist", "extractor_key": "YoutubeTab", "webpage_url": "https://www.youtube.com/@a",
+            "entries": [{ "_type": "playlist", "title": "Videos" }] });
+        assert!(read_playlist(&channel).is_none());
+        assert!(read_video(&channel, "https://www.youtube.com/@a").is_err());
+        assert!(read_playlist(&json!({ "title": "one video" })).is_none());
+    }
+
+    #[test]
+    fn folder_names() {
+        assert_eq!(folder_name("Maths: 50% off / $HOME?"), "Maths_ 50_ off _ _HOME_");
+        assert_eq!(folder_name("قائمة تشغيل"), "قائمة تشغيل");
+        assert_eq!(folder_name(".. "), "Playlist");
+        assert_eq!((folder_name("con"), folder_name("COM1.x"), folder_name("Computer")), ("_con".into(), "_COM1.x".into(), "Computer".into()));
+        assert_eq!(folder_name(&"a".repeat(200)).len(), 80);
     }
 
     #[test]
@@ -419,6 +532,7 @@ mod tests {
     fn messages() {
         assert_eq!(friendly("WARNING: x\nERROR: [youtube] abc: Private video. Sign in"), "This video is private.");
         assert!(friendly("ERROR: [Reddit] a: Account authentication is required. Use --cookies").contains("sign-in"));
+        assert!(friendly("ERROR: [youtube:tab] PL1: Unable to download API page: HTTP Error 400: Bad Request").contains("Nothing was found"));
         assert_eq!(friendly("ERROR: [x] odd problem"), "odd problem");
         assert_eq!(friendly(""), "Something went wrong.");
     }
