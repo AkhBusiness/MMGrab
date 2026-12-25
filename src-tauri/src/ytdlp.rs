@@ -1,6 +1,6 @@
 //! Everything that talks to yt-dlp.
 use pmm_common::process::{Job, JobError};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -54,6 +54,44 @@ pub struct Video {
     has_audio: bool,
     /// The qualities on offer, best first. For tall videos this is the width, as in "1080p".
     heights: Vec<u64>,
+    subtitles: Vec<Subtitle>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Subtitle {
+    code: String,
+    name: String,
+    /// Made by YouTube's speech recognition, not by a person.
+    auto: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    Mp4,
+    Mp3,
+}
+
+#[derive(Deserialize)]
+pub struct WantedSubtitle {
+    code: String,
+    auto: bool,
+}
+
+#[derive(Deserialize)]
+pub struct Wanted {
+    url: String,
+    kind: Kind,
+    height: Option<u64>,
+    /// The name of the playlist the video came from, if any.
+    subfolder: Option<String>,
+    subtitle: Option<WantedSubtitle>,
+}
+
+pub struct Downloaded {
+    pub files: Vec<PathBuf>,
+    /// None when no subtitles were asked for.
+    pub subtitles: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -152,27 +190,29 @@ impl YtDlp {
         Ok(Found::Video(video))
     }
 
-    /// `subfolder` is the name of the playlist the video came from, if any.
-    #[allow(clippy::too_many_arguments)]
-    pub fn download(
-        &self,
-        link: &str,
-        mp3: bool,
-        height: Option<u64>,
-        folder: &Path,
-        subfolder: Option<&str>,
-        mut on_progress: impl FnMut(Progress),
-    ) -> Result<Vec<PathBuf>, Failure> {
-        let link = check_url(link)?;
-        let folder = match subfolder {
+    pub fn download(&self, wanted: &Wanted, folder: &Path, mut on_progress: impl FnMut(Progress)) -> Result<Downloaded, Failure> {
+        let link = check_url(&wanted.url)?;
+        let folder = match &wanted.subfolder {
             Some(name) => folder.join(folder_name(name)),
             None => folder.to_owned(),
         };
-        let mut args = self.base_args();
-        args.extend(strings(&[
+        let mut name = file_name(&link).to_owned();
+        if let (Kind::Mp4, Some(h)) = (&wanted.kind, wanted.height) {
+            name += &format!(" [{h}p]");
+        }
+        // Shared by the video and its subtitles, so that they get the same name.
+        let mut common = self.base_args();
+        common.extend(strings(&[
             "--ffmpeg-location",
             &self.tools.to_string_lossy(),
             "--windows-filenames",
+            "-P",
+            &folder.to_string_lossy(),
+            "-o",
+            &format!("{name}.%(ext)s"),
+        ]));
+        let mut args = common.clone();
+        args.extend(strings(&[
             "--newline",
             "--no-simulate",
             "--progress",
@@ -182,20 +222,13 @@ impl YtDlp {
             "post_process:POST|",
             "--print",
             "after_move:FILE|%(filepath)s",
-            "-P",
-            &folder.to_string_lossy(),
         ]));
-        let name = file_name(&link);
-        if mp3 {
+        if let Kind::Mp3 = wanted.kind {
             args.extend(strings(&["-f", sound_format(&link), "-x", "--audio-format", "mp3", "--audio-quality", "0"]));
-            args.extend(strings(&["-o", &format!("{name}.%(ext)s")]));
         } else {
-            let (sort, label) = match height {
-                Some(h) => (format!("res:{h},vcodec:h264,acodec:aac"), format!(" [{h}p]")),
-                None => ("res,vcodec:h264,acodec:aac".into(), String::new()),
-            };
+            let res = wanted.height.map_or("res".into(), |h| format!("res:{h}"));
+            let sort = format!("{res},vcodec:h264,acodec:aac");
             args.extend(strings(&["-f", "bv*+ba/b", "-S", &sort, "--merge-output-format", "mp4", "--remux-video", "mp4"]));
-            args.extend(strings(&["-o", &format!("{name}{label}.%(ext)s")]));
         }
 
         let mut files: Vec<PathBuf> = Vec::new();
@@ -209,25 +242,61 @@ impl YtDlp {
                 on_progress(p);
             }
         };
-        let by_link = || [args.clone(), strings(&["--", &link])].concat();
         let known = self.found.lock().unwrap().remove(&link);
-        let result = if let Some(file) = known {
-            let saved = [args.clone(), strings(&["--load-info-json", &file.to_string_lossy()])].concat();
-            let result = self.run(&saved, &mut on_line);
-            let _ = fs::remove_file(file);
-            match result {
-                // The saved answer goes out of date after some hours, so look the video up again.
-                Err(JobError::Failed(_)) => self.run(&by_link(), &mut on_line),
-                other => other,
+        let result = self.run_known(&args, &link, known.as_deref(), &mut on_line);
+        let subtitles = match (&result, &wanted.subtitle, files.is_empty()) {
+            (Ok(()), Some(subtitle), false) => {
+                on_progress(Progress::stage("subtitles"));
+                // The video is safe by now, so a problem here must not count as a failed download.
+                Some(self.subtitles(subtitle, common, &link, known.as_deref(), &files))
             }
-        } else {
-            self.run(&by_link(), &mut on_line)
+            _ => None,
         };
+        if let Some(file) = known {
+            let _ = fs::remove_file(file);
+        }
         result?;
         if files.is_empty() {
             return Err(Failure::new("The download finished but no file was saved."));
         }
-        Ok(files)
+        Ok(Downloaded { files, subtitles })
+    }
+
+    /// Runs with the answer from an earlier lookup when there is one, which saves looking up again.
+    fn run_known(&self, args: &[String], link: &str, known: Option<&Path>, mut on_line: impl FnMut(&str)) -> Result<(), JobError> {
+        if let Some(file) = known {
+            let saved = [args, &strings(&["--load-info-json", &file.to_string_lossy()])].concat();
+            match self.run(&saved, &mut on_line) {
+                // The saved answer goes out of date after some hours, so look the video up again.
+                Err(JobError::Failed(_)) => {}
+                other => return other,
+            }
+        }
+        self.run(&[args, &strings(&["--", link])].concat(), on_line)
+    }
+
+    /// Saves an .srt file next to each video. Tells whether at least one was saved.
+    fn subtitles(&self, wanted: &WantedSubtitle, mut args: Vec<String>, link: &str, known: Option<&Path>, videos: &[PathBuf]) -> bool {
+        let code = wanted.code.as_str();
+        if !is_language(code) {
+            return false;
+        }
+        let write = if wanted.auto { "--write-auto-subs" } else { "--write-subs" };
+        args.extend(strings(&["--skip-download", write, "--sub-langs", code, "--sub-format", "srt/vtt/best", "--convert-subs", "srt"]));
+        // yt-dlp can fail on one video of a post and still save the others, so the files decide.
+        let _ = self.run_known(&args, link, known, |_| {});
+        let mut saved = false;
+        for video in videos {
+            let Some(stem) = video.file_stem().map(|s| s.to_string_lossy().into_owned()) else { continue };
+            let file = video.with_file_name(format!("{stem}.{code}.srt"));
+            // Players know "en", but not YouTube's "en-orig".
+            let ok = match code.strip_suffix("-orig") {
+                Some(short) => fs::rename(&file, video.with_file_name(format!("{stem}.{short}.srt"))).is_ok(),
+                None => file.is_file(),
+            };
+            saved |= ok;
+        }
+        saved
     }
 
     pub fn update(&self) -> Result<(), Failure> {
@@ -255,6 +324,25 @@ fn check_url(text: &str) -> Result<String, Failure> {
         "http" | "https" => Ok(url.into()),
         _ => Err(Failure::new("Only http and https links work.")),
     }
+}
+
+/// yt-dlp reads language codes as search patterns, so only plain ones may pass.
+fn is_language(code: &str) -> bool {
+    code != "all" && code.starts_with(|c: char| c.is_ascii_alphanumeric()) && code.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
+}
+
+fn read_subtitles(v: &Value) -> Vec<Subtitle> {
+    let all = |key: &str| v[key].as_object().into_iter().flatten().filter(|(code, _)| is_language(code) && *code != "live_chat");
+    let make = |code: &String, formats: &Value, auto| Subtitle {
+        code: code.clone(),
+        name: formats[0]["name"].as_str().unwrap_or_default().to_owned(),
+        auto,
+    };
+    let mut list: Vec<Subtitle> = all("subtitles").map(|(code, formats)| make(code, formats, false)).collect();
+    // YouTube also lists its automatic subtitles translated to every language, but refuses to
+    // hand those out. Only the ones in the video's own language work.
+    list.extend(all("automatic_captions").filter(|(code, _)| code.ends_with("-orig")).map(|(code, formats)| make(code, formats, true)));
+    list
 }
 
 fn is_on(link: &str, site: &str) -> bool {
@@ -386,12 +474,19 @@ fn read_video(v: &Value, link: &str) -> Result<Video, Failure> {
         has_video: has("vcodec"),
         has_audio: has("acodec"),
         heights: qualities(&formats),
+        subtitles: read_subtitles(first),
     })
+}
+
+impl Progress {
+    fn stage(stage: &'static str) -> Self {
+        Self { stage, item: 0, count: 0, percent: None, speed: 0.0, eta: 0.0 }
+    }
 }
 
 fn read_progress(line: &str) -> Option<Progress> {
     if line.starts_with("POST|") {
-        return Some(Progress { stage: "finishing", item: 0, count: 0, percent: None, speed: 0.0, eta: 0.0 });
+        return Some(Progress::stage("finishing"));
     }
     let parts: Vec<&str> = line.strip_prefix("PROG|")?.split('|').collect();
     let [item, count, vcodec, done, total, estimate, speed, eta] = parts[..] else { return None };
@@ -494,6 +589,17 @@ mod tests {
         assert!(read_playlist(&channel).is_none());
         assert!(read_video(&channel, "https://www.youtube.com/@a").is_err());
         assert!(read_playlist(&json!({ "title": "one video" })).is_none());
+    }
+
+    #[test]
+    fn subtitle_lists() {
+        let v = json!({
+            "subtitles": { "ar": [{ "name": "Arabic" }], "live_chat": [{}], ".*": [{}] },
+            "automatic_captions": { "ar": [{ "name": "Arabic" }], "en-orig": [{ "name": "English (Original)" }] } });
+        let list: Vec<_> = read_subtitles(&v).into_iter().map(|s| (s.code, s.auto)).collect();
+        assert_eq!(list, [("ar".to_owned(), false), ("en-orig".to_owned(), true)]);
+        assert!(read_subtitles(&json!({})).is_empty());
+        assert!(is_language("zh-Hans") && !is_language("all") && !is_language("-en") && !is_language("a,b") && !is_language(""));
     }
 
     #[test]

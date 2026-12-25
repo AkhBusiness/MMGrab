@@ -7,7 +7,7 @@ const call = (name, args) => invoke(name, args).then(
 
 window.api = {
   info: (link, queued = false) => call('info', { link, queued }),
-  download: (options) => call('download', options),
+  download: (options) => call('download', { wanted: options }),
   update: () => call('update'),
   cancel: () => call('cancel'),
   folder: () => call('folder'),

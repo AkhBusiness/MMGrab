@@ -3,12 +3,12 @@
 mod ytdlp;
 
 use pmm_common::settings::Settings;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::{path::PathBuf, sync::Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
-use ytdlp::{Failure, Found, YtDlp};
+use ytdlp::{Failure, Found, Wanted, YtDlp};
 
 struct Shared {
     yt: YtDlp,
@@ -20,7 +20,8 @@ struct Shared {
 #[derive(Serialize)]
 struct Saved {
     id: usize,
-    names: Vec<String>,
+    count: usize,
+    subtitles: Option<bool>,
 }
 
 fn save_folder(app: &AppHandle, shared: &Shared) -> PathBuf {
@@ -33,35 +34,21 @@ fn save_folder(app: &AppHandle, shared: &Shared) -> PathBuf {
         .unwrap_or_default()
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Kind {
-    Mp4,
-    Mp3,
-}
-
 #[tauri::command(async)]
 fn info(link: String, queued: bool, shared: State<Shared>) -> Result<Found, Failure> {
     shared.yt.info(&link, queued)
 }
 
 #[tauri::command(async)]
-fn download(
-    url: String,
-    kind: Kind,
-    height: Option<u64>,
-    subfolder: Option<String>,
-    app: AppHandle,
-    shared: State<Shared>,
-) -> Result<Saved, Failure> {
+fn download(wanted: Wanted, app: AppHandle, shared: State<Shared>) -> Result<Saved, Failure> {
     let folder = save_folder(&app, &shared);
-    let files = shared.yt.download(&url, matches!(kind, Kind::Mp3), height, &folder, subfolder.as_deref(), |p| {
+    let done = shared.yt.download(&wanted, &folder, |p| {
         let _ = app.emit("progress", p);
     })?;
-    let names = files.iter().map(|f| f.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
+    let count = done.files.len();
     let mut saved = shared.saved.lock().unwrap();
-    saved.extend(files.into_iter().next_back());
-    Ok(Saved { id: saved.len() - 1, names })
+    saved.extend(done.files.into_iter().next_back());
+    Ok(Saved { id: saved.len() - 1, count, subtitles: done.subtitles })
 }
 
 #[tauri::command(async)]

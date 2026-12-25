@@ -31,6 +31,25 @@ function refreshButtons() {
   $('updateBtn').disabled = finding || updating || running
 }
 
+// Languages offered for several videos at once, when it is not known yet what each one has.
+const LANGUAGES = [['Arabic', 'ar'], ['English', 'en'], ['French', 'fr'], ['German', 'de'], ['Spanish', 'es'], ['Turkish', 'tr']]
+const languageName = (code) => LANGUAGES.find(([, c]) => c === code)[0]
+
+// Arabic and English first, then the rest by name.
+function subtitleOptions(list) {
+  const rank = (s) => { const i = ['ar', 'en'].indexOf(s.code.split('-')[0]); return i < 0 ? 2 : i }
+  const label = (s) => (s.auto ? `${s.name.replace(/ \(Original\)$/, '') || s.code} (automatic)` : s.name || s.code)
+  return [...list].sort((a, b) => rank(a) - rank(b) || label(a).localeCompare(label(b))).map((s) => [label(s), JSON.stringify({ code: s.code, auto: s.auto })])
+}
+
+function showSubtitles(options) {
+  $('sub').replaceChildren(new Option(options.length ? 'No subtitles' : 'None for this video', ''), ...options.map(([text, value]) => new Option(text, value)))
+  $('sub').disabled = !options.length
+}
+// Subtitles go with a video, not with an MP3.
+const refreshSubtitles = () => { $('subRow').hidden = $('format').value === 'mp3' }
+$('format').addEventListener('change', refreshSubtitles)
+
 function showChoice(choice, title, meta, picture, options, start) {
   chosen = choice
   $('title').textContent = title
@@ -39,6 +58,7 @@ function showChoice(choice, title, meta, picture, options, start) {
   if (picture) $('thumb').src = picture
   $('format').replaceChildren(...options.map(([text, value]) => new Option(text, value)))
   if (start) $('format').value = String(start)
+  refreshSubtitles()
   $('inList').hidden = !choice.list
   $('video').hidden = false
   refreshButtons()
@@ -49,6 +69,7 @@ function showChoice(choice, title, meta, picture, options, start) {
 function showGroup(choice, title, meta) {
   const heights = Object.keys(NAMES).map(Number).sort((a, b) => b - a)
   const options = heights.map((h) => [`MP4 video, up to ${nameOf(h)}`, h])
+  showSubtitles(LANGUAGES.map(([name, language]) => [name, JSON.stringify({ language })]))
   showChoice(choice, title, meta, '', [...options, ['MP3 audio only', 'mp3']], 1080)
 }
 
@@ -82,6 +103,7 @@ function showOne(video, link) {
   if (!options.length && video.hasVideo) options.push(['MP4 video, best quality', 'best'])
   if (video.hasAudio) options.push(['MP3 audio only', 'mp3'])
   const meta = [video.author, video.count > 1 && `${video.count} videos`, video.duration && clock(video.duration)]
+  showSubtitles(subtitleOptions(video.subtitles))
   // Start on Full HD, or the best quality below it.
   showChoice({ video, list: listOf(link) }, video.title, meta.filter(Boolean).join(' · '), video.thumbnail, options, video.heights.find((h) => h <= 1080))
 }
@@ -125,9 +147,10 @@ async function lookUp(link) {
 
 $('downloadBtn').addEventListener('click', () => {
   const want = $('format').value
+  const sub = want !== 'mp3' && $('sub').value ? JSON.parse($('sub').value) : null
   const wanted = chosen.items
-    ? chosen.items.map((i) => ({ url: i.url, title: i.title, folder: chosen.folder, want }))
-    : [{ url: chosen.video.url, title: chosen.video.title, video: chosen.video, want }]
+    ? chosen.items.map((i) => ({ url: i.url, title: i.title, folder: chosen.folder, want, sub }))
+    : [{ url: chosen.video.url, title: chosen.video.title, video: chosen.video, want, sub }]
   const added = wanted.filter((w) => !queue.some((i) => i.url === w.url && i.want === w.want && i.folder === w.folder && ['waiting', 'active'].includes(i.state)))
   added.forEach(addItem)
   say(added.length === wanted.length ? '' : added.length ? 'Videos already in the queue were left out.' : 'That is already in the queue.')
@@ -233,6 +256,14 @@ function settle(video, want) {
   return { kind: 'mp4', height: height ?? null }
 }
 
+// A language becomes what this video has: subtitles by a person first, then the automatic ones.
+function settleSubtitle(video, sub) {
+  if (!sub?.language) return sub
+  const fits = (s) => s.code === sub.language || s.code.startsWith(`${sub.language}-`)
+  const found = video.subtitles.find((s) => !s.auto && fits(s)) ?? video.subtitles.find(fits)
+  return found ? { code: found.code, auto: found.auto } : null
+}
+
 async function download(item) {
   item.stop = false
   setState(item, 'active', item.video ? 'Starting...' : 'Looking for the video...')
@@ -246,7 +277,9 @@ async function download(item) {
   if (item.stop) return { cancelled: true }
   const choice = settle(item.video, item.want)
   if (choice.error) return choice
-  return window.api.download({ url: item.video.url, kind: choice.kind, height: choice.height ?? null, subfolder: item.folder ?? null })
+  const subtitle = choice.kind === 'mp4' ? settleSubtitle(item.video, item.sub) : null
+  item.missing = item.sub && !subtitle
+  return window.api.download({ url: item.video.url, kind: choice.kind, height: choice.height ?? null, subfolder: item.folder ?? null, subtitle })
 }
 
 async function work() {
@@ -260,7 +293,10 @@ async function work() {
     else if (r.error) setState(item, 'failed', r.error)
     else {
       item.saved = r.value.id
-      setState(item, 'done', r.value.names.length > 1 ? `Saved ${r.value.names.length} files` : 'Saved')
+      const saved = r.value.count > 1 ? `Saved ${r.value.count} files` : 'Saved'
+      setState(item, 'done', r.value.subtitles ? `${saved} with subtitles`
+        : r.value.subtitles === false ? `${saved}, but the subtitles could not be downloaded`
+          : item.missing ? `${saved}. It has no ${item.sub.language ? languageName(item.sub.language) + ' ' : ''}subtitles` : saved)
     }
   }
   running = false
@@ -272,8 +308,8 @@ window.api.onProgress((p) => {
   if (!item) return
   // Cancel was pressed just before the download itself began.
   if (item.stop) return window.api.cancel()
-  if (p.stage === 'finishing') {
-    item.status.textContent = 'Finishing the file...'
+  if (p.stage === 'finishing' || p.stage === 'subtitles') {
+    item.status.textContent = p.stage === 'subtitles' ? 'Getting the subtitles...' : 'Finishing the file...'
     return item.bar.removeAttribute('value')
   }
   if (p.percent === null) item.bar.removeAttribute('value')

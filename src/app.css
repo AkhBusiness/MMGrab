@@ -7,6 +7,7 @@
 #items progress { grid-column: 1 / -1; margin: 6px 0 0; }
 #queue h2 { margin: 0; }
 #queue .actions { display: flex; gap: 8px; }
+#subRow { margin-top: 16px; }
 #inList { margin-top: 12px; }
 #inList button { height: 32px; padding: 0 10px; margin-left: 6px; font-size: 13px; }
 #queue button { height: 32px; padding: 0 10px; font-size: 13px; }
