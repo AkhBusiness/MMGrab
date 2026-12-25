@@ -4,7 +4,7 @@ mod ytdlp;
 
 use pmm_common::settings::Settings;
 use serde::Serialize;
-use std::{path::PathBuf, sync::Mutex};
+use std::{collections::HashMap, path::PathBuf, sync::Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
@@ -13,8 +13,8 @@ use ytdlp::{Failure, Found, Wanted, YtDlp};
 struct Shared {
     yt: YtDlp,
     settings: Settings,
-    /// Every file saved since the app opened. The page knows them by their place in this list.
-    saved: Mutex<Vec<PathBuf>>,
+    /// The files of every download since the app opened. The page knows them by their place in this list.
+    saved: Mutex<Vec<Vec<PathBuf>>>,
 }
 
 #[derive(Serialize)]
@@ -47,7 +47,7 @@ fn download(wanted: Wanted, app: AppHandle, shared: State<Shared>) -> Result<Sav
     })?;
     let count = done.files.len();
     let mut saved = shared.saved.lock().unwrap();
-    saved.extend(done.files.into_iter().next_back());
+    saved.push(done.files);
     Ok(Saved { id: saved.len() - 1, count, subtitles: done.subtitles })
 }
 
@@ -82,12 +82,43 @@ fn choose_folder(window: tauri::WebviewWindow, shared: State<Shared>) -> Result<
 
 #[tauri::command(async)]
 fn show_file(id: usize, app: AppHandle, shared: State<Shared>) -> Result<(), Failure> {
-    match shared.saved.lock().unwrap().get(id) {
-        Some(file) if file.exists() => {
-            app.opener().reveal_item_in_dir(file).map_err(|_| Failure::new("Could not open the folder."))
-        }
-        _ => Err(Failure::new("The file is not there any more.")),
+    let files = shared.saved.lock().unwrap().get(id).cloned().unwrap_or_default();
+    match files.iter().rev().find(|f| f.exists()) {
+        Some(file) => app.opener().reveal_item_in_dir(file).map_err(|_| Failure::new("Could not open the folder.")),
+        None => Err(Failure::new("The file was deleted or moved.")),
     }
+}
+
+/// The downloads that no longer have all their files.
+#[tauri::command(async)]
+fn missing(shared: State<Shared>) -> Vec<usize> {
+    let saved = shared.saved.lock().unwrap().clone();
+    saved.iter().enumerate().filter(|(_, files)| files.iter().any(|f| !f.exists())).map(|(id, _)| id).collect()
+}
+
+#[tauri::command(async)]
+fn open_folder(app: AppHandle, shared: State<Shared>) -> Result<(), Failure> {
+    let folder = save_folder(&app, &shared);
+    app.opener().open_path(folder.to_string_lossy(), None::<&str>).map_err(|_| Failure::new("Could not open the folder."))
+}
+
+/// What the page may keep in the settings file.
+const CHOICES: [&str; 3] = ["language", "quality", "subtitles"];
+
+#[tauri::command]
+fn settings(app: AppHandle, shared: State<Shared>) -> HashMap<&'static str, String> {
+    let mut all: HashMap<_, _> = CHOICES.iter().filter_map(|key| Some((*key, shared.settings.get(key)?))).collect();
+    all.insert("version", app.package_info().version.to_string());
+    all
+}
+
+#[tauri::command]
+fn set_setting(key: String, value: String, shared: State<Shared>) -> Result<(), Failure> {
+    let failed = || Failure::new("Could not save the setting.");
+    if !CHOICES.contains(&key.as_str()) {
+        return Err(failed());
+    }
+    shared.settings.set(&key, &value).map_err(|_| failed())
 }
 
 fn main() {
@@ -103,7 +134,9 @@ fn main() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![info, download, update, cancel, folder, choose_folder, show_file])
+        .invoke_handler(tauri::generate_handler![
+            info, download, update, cancel, folder, choose_folder, open_folder, show_file, missing, settings, set_setting
+        ])
         .on_window_event(|window, event| {
             // Do not leave a download running after the window is gone.
             if let tauri::WindowEvent::Destroyed = event {

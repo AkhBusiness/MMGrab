@@ -9,5 +9,5 @@ Everything here is planned before 1.0.0. Fixes in between raise the last number 
 | 0.4.0 | Queue: add several links, download them one after another | Done |
 | 0.5.0 | Playlists: download a whole YouTube playlist | Done |
 | 0.6.0 | Subtitles: save them with the video | Done |
-| 0.7.0 | The app in Arabic and English | Next |
-| 1.0.0 | First public release, once all of the above work | Planned |
+| 0.7.0 | Arabic and English, queue filters, pause, playlist groups, your own file names, settings | Done |
+| 1.0.0 | First public release, once all of the above work | Next |

@@ -85,6 +85,8 @@ pub struct Wanted {
     height: Option<u64>,
     /// The name of the playlist the video came from, if any.
     subfolder: Option<String>,
+    /// The file name the user chose. None keeps the video's own name.
+    name: Option<String>,
     subtitle: Option<WantedSubtitle>,
 }
 
@@ -139,6 +141,8 @@ pub struct YtDlp {
     found: Mutex<HashMap<String, PathBuf>>,
     found_dir: PathBuf,
     found_count: AtomicU32,
+    /// Chosen file names in use since the app opened, and which download each belongs to.
+    names: Mutex<HashMap<PathBuf, String>>,
 }
 
 impl YtDlp {
@@ -151,6 +155,7 @@ impl YtDlp {
             found: Mutex::default(),
             found_dir,
             found_count: AtomicU32::new(0),
+            names: Mutex::default(),
         }
     }
 
@@ -197,7 +202,12 @@ impl YtDlp {
             None => folder.to_owned(),
         };
         let mut name = file_name(&link).to_owned();
-        if let (Kind::Mp4, Some(h)) = (&wanted.kind, wanted.height) {
+        if let Some(chosen) = &wanted.name {
+            let ext = if let Kind::Mp3 = wanted.kind { "mp3" } else { "mp4" };
+            let owner = format!("{link} {ext} {:?}", wanted.height);
+            // The videos of one post get a number each.
+            name = self.free_name(&folder, &clean_name(chosen), ext, &owner) + "%(playlist_index& {}|)s";
+        } else if let (Kind::Mp4, Some(h)) = (&wanted.kind, wanted.height) {
             name += &format!(" [{h}p]");
         }
         // Shared by the video and its subtitles, so that they get the same name.
@@ -260,6 +270,26 @@ impl YtDlp {
             return Err(Failure::new("The download finished but no file was saved."));
         }
         Ok(Downloaded { files, subtitles })
+    }
+
+    /// Adds "(2)" and so on when the name belongs to another video. Without this yt-dlp would take
+    /// the other video's file for a finished download. The same download keeps its name, so that it
+    /// can go on after a pause.
+    fn free_name(&self, folder: &Path, name: &str, ext: &str, owner: &str) -> String {
+        let mut names = self.names.lock().unwrap();
+        let mut n = 1;
+        loop {
+            let candidate = if n == 1 { name.to_owned() } else { format!("{name} ({n})") };
+            let key = folder.join(format!("{}.{ext}", candidate.to_lowercase()));
+            match names.get(&key) {
+                Some(o) if o == owner => return candidate,
+                None if !["", " 1", " 01"].iter().any(|i| folder.join(format!("{candidate}{i}.{ext}")).exists()) => {
+                    names.insert(key, owner.to_owned());
+                    return candidate;
+                }
+                _ => n += 1,
+            }
+        }
     }
 
     /// Runs with the answer from an earlier lookup when there is one, which saves looking up again.
@@ -424,11 +454,23 @@ fn read_playlist(v: &Value) -> Option<Result<Playlist, Failure>> {
 fn folder_name(name: &str) -> String {
     // yt-dlp fills in %NAME% and $NAME in folders, so those signs go too.
     let clean: String = name.chars().map(|c| if c.is_control() || "<>:\"/\\|?*%$".contains(c) { '_' } else { c }).take(80).collect();
-    let clean = clean.trim().trim_end_matches(['.', ' ']);
+    not_reserved(&clean, "Playlist")
+}
+
+/// Makes a chosen file name safe, with the same look-alike signs yt-dlp uses in its own names.
+fn clean_name(name: &str) -> String {
+    let swap = |c: char| "<>:\"/\\|?*%$".chars().position(|bad| bad == c).and_then(|i| "＜＞：＂⧸⧹｜？＊％＄".chars().nth(i)).unwrap_or(c);
+    let clean: String = name.chars().filter(|c| !c.is_control()).map(swap).take(120).collect();
+    not_reserved(&clean, "Video")
+}
+
+/// Windows does not allow some names, nor a dot or space at the end.
+fn not_reserved(name: &str, empty: &str) -> String {
+    let clean = name.trim().trim_end_matches(['.', ' ']);
     let base = clean.split('.').next().unwrap_or_default().trim_end().to_uppercase();
     let numbered = |p: &str| base.strip_prefix(p).is_some_and(|n| n.len() == 1 && n != "0" && n.parse::<u8>().is_ok());
     if clean.is_empty() {
-        "Playlist".into()
+        empty.into()
     } else if matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT") {
         format!("_{clean}")
     } else {
@@ -527,13 +569,13 @@ fn friendly(stderr: &str) -> String {
     } else if has(&["logged-in", "logged in", "log in", "login", "sign in", "authentication", "--cookies"]) {
         "This needs a sign-in on the site. MMGrab can only download public posts."
     } else if has(&["unable to extract", "please report this issue"]) {
-        "MMGrab could not read this page. Paste the link of one post. If it still fails, try \"Update downloader\"."
+        "MMGrab could not read this page. Paste the link of one post. If it still fails, try \"Update downloader\" in Settings."
     } else if has(&["getaddrinfo", "timed out", "unable to connect"]) {
         "Could not connect. Check your internet connection."
     } else if has(&["http error 400", "http error 404", "does not exist"]) {
         "Nothing was found at this link. Check that it is complete."
     } else if has(&["http error 403", "signature", "nsig"]) {
-        "The site refused the download. Try \"Update downloader\", then try again."
+        "The site refused the download. Try \"Update downloader\" in Settings, then try again."
     } else if raw.is_empty() {
         "Something went wrong."
     } else {
@@ -609,6 +651,21 @@ mod tests {
         assert_eq!(folder_name(".. "), "Playlist");
         assert_eq!((folder_name("con"), folder_name("COM1.x"), folder_name("Computer")), ("_con".into(), "_COM1.x".into(), "Computer".into()));
         assert_eq!(folder_name(&"a".repeat(200)).len(), 80);
+    }
+
+    #[test]
+    fn chosen_names() {
+        assert_eq!(clean_name(" My trip: 50% / 2? "), "My trip： 50％ ⧸ 2？");
+        assert_eq!((clean_name("..."), clean_name("nul")), ("Video".into(), "_nul".into()));
+        let dir = std::env::temp_dir().join(format!("mmgrab-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Old.mp4"), "").unwrap();
+        let yt = YtDlp::new(PathBuf::new());
+        let name = |n: &str, ext: &str, owner: &str| yt.free_name(&dir, n, ext, owner);
+        assert_eq!(name("Old", "mp4", "a"), "Old (2)");
+        assert_eq!(name("Old", "mp3", "a"), "Old");
+        assert_eq!((name("New", "mp4", "a"), name("new", "mp4", "b"), name("New", "mp4", "a")), ("New".into(), "new (2)".into(), "New".into()));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

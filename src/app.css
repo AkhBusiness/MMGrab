@@ -1,13 +1,42 @@
-#items { list-style: none; margin: 12px 0 0; padding: 0; }
-#items li { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; align-items: center; padding: 12px 0; border-top: 1px solid var(--line); }
-#items .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-#items .state { grid-column: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; font-variant-numeric: tabular-nums; }
-#items .state.error { color: var(--error); }
-#items .actions { grid-column: 2; grid-row: 1 / span 2; display: flex; gap: 8px; }
-#items progress { grid-column: 1 / -1; margin: 6px 0 0; }
+header h1 { margin: 0; }
+header { margin-bottom: 20px; }
+.field { margin-bottom: 16px; }
+.hint { margin-top: 4px; font-size: 13px; }
+/* A title keeps its own direction, but lines up with the rest of the page. */
+#title, #message, .name, .state { text-align: left; }
+[dir="rtl"] :is(#title, #message, .name, .state) { text-align: right; }
+[dir="rtl"] #link:placeholder-shown { direction: rtl; }
+.muted.hint:empty { display: none; }
+
 #queue h2 { margin: 0; }
-#queue .actions { display: flex; gap: 8px; }
-#subRow { margin-top: 16px; }
-#inList { margin-top: 12px; }
-#inList button { height: 32px; padding: 0 10px; margin-left: 6px; font-size: 13px; }
-#queue button { height: 32px; padding: 0 10px; font-size: 13px; }
+#queue .actions, .group .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+#queue button, footer button, #inList button, #settingsBtn { height: 32px; padding: 0 10px; font-size: 13px; }
+#inList { margin-bottom: 16px; }
+#inList button { margin-inline-start: 6px; }
+#filters { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+#queue #filters button { border-radius: 16px; }
+#filters button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+#noMatch { margin-top: 16px; }
+
+#items, #items ul { list-style: none; margin: 0; padding: 0; }
+#items { margin-top: 12px; }
+#items li { border-top: 1px solid var(--line); }
+.item, .head { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; align-items: center; padding: 12px 0; }
+.name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.state { grid-column: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; font-variant-numeric: tabular-nums; }
+.state.error { color: var(--error); }
+.item .actions, .head .actions { grid-column: 2; grid-row: 1 / span 2; }
+.item progress, .head progress { grid-column: 1 / -1; margin: 6px 0 0; }
+.group ul { margin-inline-start: 22px !important; }
+#queue .toggle { display: flex; align-items: center; gap: 8px; min-width: 0; height: auto; padding: 0; border: 0; background: none; font-size: inherit; }
+.toggle::before { content: ""; flex: none; width: 7px; height: 7px; margin: 0 4px 4px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.toggle[aria-expanded="false"]::before { margin-bottom: 0; transform: rotate(-45deg); }
+[dir="rtl"] .toggle[aria-expanded="false"]::before { transform: rotate(135deg); }
+
+dialog { width: min(420px, 90vw); padding: 24px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--text); }
+dialog::backdrop { background: rgb(0 0 0 / .5); }
+dialog h2 { margin-bottom: 16px; }
+#welcome { text-align: center; }
+#welcome h2 { margin-bottom: 8px; }
+#welcome .row { margin-top: 20px; }
+#welcome button { flex: 1; height: 52px; font-size: 17px; }

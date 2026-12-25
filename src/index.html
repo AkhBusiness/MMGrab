@@ -8,54 +8,114 @@
 </head>
 <body>
 <main>
-  <h1>MMGrab</h1>
+  <header class="row between">
+    <h1>MMGrab</h1>
+    <button id="settingsBtn" data-t>Settings</button>
+  </header>
   <form id="find">
-    <label for="link">Link</label>
+    <label for="link" data-t>Link</label>
     <div class="row">
-      <input id="link" type="text" placeholder="Paste one link, or several at once" autocomplete="off" spellcheck="false" autofocus>
-      <button id="findBtn" class="primary">Find video</button>
+      <input id="link" type="text" dir="auto" data-t-placeholder="Paste one link, or several at once" autocomplete="off" spellcheck="false" autofocus>
+      <button id="findBtn" class="primary" data-t>Find video</button>
     </div>
   </form>
 
-  <p id="message" role="status" hidden></p>
+  <p id="message" role="status" dir="auto" hidden></p>
 
   <section id="video" hidden>
     <div class="card">
       <img id="thumb" alt="">
       <div>
         <h2 id="title" dir="auto"></h2>
-        <p id="meta" class="muted" dir="auto"></p>
+        <p id="meta" class="muted"></p>
       </div>
     </div>
-    <label for="format">Save as</label>
+    <p id="inList" hidden><span data-t>This video is part of a playlist.</span> <button id="listBtn" type="button" data-t>Get the whole playlist</button></p>
+    <div id="folderRow" class="field">
+      <label for="listFolder" data-t>Folder name</label>
+      <div class="row"><input id="listFolder" type="text" dir="auto" maxlength="80" autocomplete="off" spellcheck="false"></div>
+    </div>
+    <div id="namesRow" class="field">
+      <label for="names" data-t>Video names</label>
+      <div class="row">
+        <select id="names">
+          <option value="keep" data-t>Keep each video's name</option>
+          <option value="number" data-t>One name with numbers</option>
+        </select>
+      </div>
+    </div>
+    <div id="nameRow" class="field">
+      <label for="name" data-t>File name</label>
+      <div class="row"><input id="name" type="text" dir="auto" maxlength="110" autocomplete="off" spellcheck="false"></div>
+      <p id="nameHint" class="muted hint"></p>
+    </div>
+    <div id="subRow" class="field">
+      <label for="sub" data-t>Subtitles</label>
+      <div class="row"><select id="sub"></select></div>
+    </div>
+    <label for="format" data-t>Save as</label>
     <div class="row">
       <select id="format"></select>
       <button id="downloadBtn" class="primary">Download</button>
     </div>
-    <div id="subRow">
-      <label for="sub">Subtitles</label>
-      <div class="row"><select id="sub"></select></div>
-    </div>
-    <p id="inList" hidden>This video is part of a playlist. <button id="listBtn" type="button">Get the whole playlist</button></p>
   </section>
 
   <section id="queue" hidden>
     <div class="row between">
-      <h2>Queue</h2>
+      <h2 data-t>Queue</h2>
       <div class="actions">
-        <button id="stopBtn">Stop all</button>
-        <button id="clearBtn">Clear finished</button>
+        <button id="pauseBtn" data-t>Pause all</button>
+        <button id="resumeBtn" data-t>Resume all</button>
+        <button id="stopBtn" data-t>Stop all</button>
+        <button id="clearBtn" data-t>Clear finished</button>
       </div>
     </div>
+    <div id="filters" role="group"></div>
+    <p id="noMatch" class="muted" data-t hidden>Nothing here.</p>
     <ul id="items"></ul>
   </section>
 </main>
 <footer>
-  <span class="muted">Saving to</span> <span id="folder" dir="auto"></span>
-  <button id="folderBtn">Change</button>
-  <button id="updateBtn" title="Use this if downloads stop working">Update downloader</button>
+  <span class="muted" data-t>Saving to</span> <span id="folder" dir="ltr"></span>
+  <button id="openBtn" data-t>Open folder</button>
+  <button id="folderBtn" data-t>Change</button>
 </footer>
+
+<dialog id="settings">
+  <h2 data-t>Settings</h2>
+  <div class="field">
+    <label for="language" data-t>Language</label>
+    <div class="row"><select id="language"><option value="ar">العربية</option><option value="en">English</option></select></div>
+  </div>
+  <div class="field">
+    <label for="quality" data-t>Usual quality</label>
+    <div class="row"><select id="quality"></select></div>
+  </div>
+  <div class="field">
+    <label for="subtitles" data-t>Usual subtitles</label>
+    <div class="row"><select id="subtitles"></select></div>
+  </div>
+  <div class="field">
+    <button id="updateBtn" data-t>Update downloader</button>
+    <p id="updateText" class="muted hint" role="status"></p>
+  </div>
+  <div class="row between">
+    <span class="muted"><span data-t>Version</span> <span id="version"></span></span>
+    <button id="closeBtn" class="primary" data-t>Close</button>
+  </div>
+</dialog>
+
+<dialog id="welcome">
+  <h2 lang="ar" dir="rtl">اختر اللغة</h2>
+  <h2 lang="en" dir="ltr">Choose your language</h2>
+  <div class="row">
+    <button data-language="ar" lang="ar">العربية</button>
+    <button data-language="en" lang="en">English</button>
+  </div>
+</dialog>
 <script src="api.js"></script>
+<script src="strings.js"></script>
+<script src="queue.js"></script>
 <script src="renderer.js"></script>
 </body>
 </html>

@@ -1,92 +1,141 @@
-const $ = (id) => document.getElementById(id)
-const NAMES = { 2160: '4K (2160p)', 1440: '1440p', 1080: 'Full HD (1080p)', 720: 'HD (720p)', 480: '480p', 360: '360p' }
-const nameOf = (h) => NAMES[h] || `${h}p`
+// The page around the queue: finding videos, choosing how to save them, and the settings.
+const HEIGHTS = [2160, 1440, 1080, 720, 480, 360]
+const NAMES = { 2160: '4K (2160p)', 1080: 'Full HD (1080p)', 720: 'HD (720p)' }
+const nameOf = (h) => (language === 'en' && NAMES[h]) || `${h}p`
+// Languages offered for several videos at once, when it is not known yet what each one has.
+const LANGUAGES = [['Arabic', 'ar'], ['English', 'en'], ['French', 'fr'], ['German', 'de'], ['Spanish', 'es'], ['Turkish', 'tr']]
 
+const settings = { quality: '1080', subtitles: '' }
+
+let message = null
 function say(text, isError = false) {
-  $('message').textContent = text
+  message = text
+  $('message').textContent = text && textOf(text)
   $('message').classList.toggle('error', isError)
   $('message').hidden = !text
 }
-function clock(s) {
-  s = Math.round(s)
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = String(s % 60).padStart(2, '0')
-  return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`
-}
 function linksIn(text) {
-  const all = text.split(/(?=https?:\/\/)/i).map((t) => t.trim().split(/\s/)[0].replace(/[,;]+$/, ''))
-  return [...new Set(all.filter((t) => /^https?:\/\//i.test(t)))]
+  const all = text.split(/(?=https?:\/\/)/i).map((part) => part.trim().split(/\s/)[0].replace(/[,;]+$/, ''))
+  return [...new Set(all.filter((part) => /^https?:\/\//i.test(part)))]
 }
+const fill = (select, options) => select.replaceChildren(...options.map(([text, value]) => new Option(text, value)))
 
 // ---- Choosing what to download ----
 
-let chosen = null // { video } for one link that was looked up, or { items, folder } for several
+// { video, list } for one link that was looked up, { links } for several, or { playlist }
+let chosen = null
 let finding = false
 let updating = false
 
 function refreshButtons() {
   $('link').disabled = $('findBtn').disabled = finding || updating
   $('downloadBtn').disabled = $('listBtn').disabled = updating
-  $('downloadBtn').textContent = running || chosen?.items ? 'Add to queue' : 'Download'
+  $('downloadBtn').textContent = t(running || (chosen && !chosen.video) ? 'Add to queue' : 'Download')
   // Updating replaces the downloader, so it has to wait until nothing uses it.
   $('updateBtn').disabled = finding || updating || running
+  if (!updating && !updated) $('updateText').textContent = t(running ? 'Wait until the queue has stopped.' : 'Use this if downloads stop working.')
 }
 
-// Languages offered for several videos at once, when it is not known yet what each one has.
-const LANGUAGES = [['Arabic', 'ar'], ['English', 'en'], ['French', 'fr'], ['German', 'de'], ['Spanish', 'es'], ['Turkish', 'tr']]
-const languageName = (code) => LANGUAGES.find(([, c]) => c === code)[0]
+const groupFormats = () => [...HEIGHTS.map((h) => [t('MP4 video, up to {quality}', { quality: nameOf(h) }), h]), [t('MP3 audio only'), 'mp3']]
+const groupSubtitles = () => [[t('No subtitles'), ''], ...LANGUAGES.map(([name, code]) => [t(name), JSON.stringify({ language: code })])]
 
 // Arabic and English first, then the rest by name.
 function subtitleOptions(list) {
+  if (!list.length) return [[t('None for this video'), '']]
   const rank = (s) => { const i = ['ar', 'en'].indexOf(s.code.split('-')[0]); return i < 0 ? 2 : i }
-  const label = (s) => (s.auto ? `${s.name.replace(/ \(Original\)$/, '') || s.code} (automatic)` : s.name || s.code)
-  return [...list].sort((a, b) => rank(a) - rank(b) || label(a).localeCompare(label(b))).map((s) => [label(s), JSON.stringify({ code: s.code, auto: s.auto })])
+  const label = (s) => {
+    const name = t(s.name.replace(/ \(Original\)$/, '') || s.code)
+    return s.auto ? t('{name} (automatic)', { name }) : name
+  }
+  const sorted = [...list].sort((a, b) => rank(a) - rank(b) || label(a).localeCompare(label(b)))
+  return [[t('No subtitles'), ''], ...sorted.map((s) => [label(s), JSON.stringify({ code: s.code, auto: s.auto })])]
 }
 
-function showSubtitles(options) {
-  $('sub').replaceChildren(new Option(options.length ? 'No subtitles' : 'None for this video', ''), ...options.map(([text, value]) => new Option(text, value)))
-  $('sub').disabled = !options.length
+function videoFormats(video) {
+  const options = video.heights.map((h) => [t('MP4 video, {quality}', { quality: nameOf(h) }), h])
+  if (!options.length && video.hasVideo) options.push([t('MP4 video, best quality'), 'best'])
+  if (video.hasAudio) options.push([t('MP3 audio only'), 'mp3'])
+  return options
 }
-// Subtitles go with a video, not with an MP3.
-const refreshSubtitles = () => { $('subRow').hidden = $('format').value === 'mp3' }
-$('format').addEventListener('change', refreshSubtitles)
 
-function showChoice(choice, title, meta, picture, options, start) {
+// Fills in the part of the page that says what was found. Also runs when the language changes.
+function showWords() {
+  const { video, links, playlist } = chosen
+  let meta
+  if (video) {
+    $('title').textContent = video.title
+    meta = [video.author, video.count > 1 && t('{count} videos', { count: video.count }), video.duration && clock(video.duration)]
+    fill($('format'), videoFormats(video))
+    fill($('sub'), subtitleOptions(video.subtitles))
+  } else {
+    $('title').textContent = playlist ? playlist.title : t('{count} links', { count: links.length })
+    if (playlist) {
+      const videos = playlist.videos.length, listed = videos + playlist.skipped
+      meta = [
+        playlist.author,
+        playlist.total > listed ? t('the first {videos} of {total} videos', { videos, total: playlist.total }) : videos === 1 ? t('1 video') : t('{count} videos', { count: videos }),
+        playlist.skipped && t('{count} private or deleted', { count: playlist.skipped })
+      ]
+    } else meta = [t('They all get the same setting.')]
+    fill($('format'), groupFormats())
+    fill($('sub'), groupSubtitles())
+  }
+  $('meta').textContent = meta.filter(Boolean).join(' · ')
+  $('sub').disabled = $('sub').options.length < 2
+}
+
+function showChoice(choice) {
   chosen = choice
-  $('title').textContent = title
-  $('meta').textContent = meta
-  $('thumb').hidden = !picture
-  if (picture) $('thumb').src = picture
-  $('format').replaceChildren(...options.map(([text, value]) => new Option(text, value)))
-  if (start) $('format').value = String(start)
-  refreshSubtitles()
+  const { video, playlist } = choice
+  say('')
+  showWords()
+  $('thumb').hidden = !video?.thumbnail
+  if (video?.thumbnail) $('thumb').src = video.thumbnail
+  const has = (select, value) => [...select.options].some((o) => o.value === String(value))
+  const { quality, subtitles } = settings
+  // The usual quality, or the best one below it.
+  const start = quality === 'mp3' || !video ? quality : video.heights.find((h) => h <= Number(quality)) ?? video.heights.at(-1)
+  if (has($('format'), start)) $('format').value = start
+  const sub = subtitles && (video ? settleSubtitle(video, { language: subtitles }) : { language: subtitles })
+  if (sub) $('sub').value = JSON.stringify(sub)
+  $('listFolder').value = playlist?.title ?? ''
+  $('names').value = 'keep'
+  $('name').value = video?.title.slice(0, 110) ?? ''
   $('inList').hidden = !choice.list
   $('video').hidden = false
+  refreshRows()
   refreshButtons()
   $('downloadBtn').focus()
 }
 
-// The same setting for many videos, whose real qualities are not known yet.
-function showGroup(choice, title, meta) {
-  const heights = Object.keys(NAMES).map(Number).sort((a, b) => b - a)
-  const options = heights.map((h) => [`MP4 video, up to ${nameOf(h)}`, h])
-  showSubtitles(LANGUAGES.map(([name, language]) => [name, JSON.stringify({ language })]))
-  showChoice(choice, title, meta, '', [...options, ['MP3 audio only', 'mp3']], 1080)
+const numbered = (name, i, count) => `${name} ${String(i + 1).padStart(String(count).length, '0')}`
+
+function refreshRows() {
+  const { video, playlist, links } = chosen
+  const number = !video && $('names').value === 'number'
+  $('folderRow').hidden = !playlist
+  $('namesRow').hidden = !!video
+  $('nameRow').hidden = !video && !number
+  // Subtitles go with a video, not with an MP3.
+  $('subRow').hidden = $('format').value === 'mp3'
+  const name = $('name').value.trim()
+  const count = (playlist?.videos ?? links)?.length
+  $('nameHint').textContent = video
+    ? name === video.title.slice(0, 110).trim() ? t("This is the video's own name. Change it if you like.") : ''
+    : name ? t('The videos will be named like this: {name}', { name: numbered(name, 0, count) }) : ''
 }
+for (const id of ['format', 'names']) $(id).addEventListener('change', refreshRows)
+$('name').addEventListener('input', refreshRows)
+$('names').addEventListener('change', () => {
+  if ($('names').value !== 'number') return
+  if (!$('name').value) $('name').value = chosen.playlist?.title.slice(0, 110) ?? ''
+  refreshRows()
+  $('name').focus()
+})
 
 function showMany(links) {
-  say('')
   $('link').value = ''
-  showGroup({ items: links.map((url) => ({ url, title: url })) }, `${links.length} links`, 'They all get the same setting.')
-}
-
-function showPlaylist(list) {
-  const videos = list.videos.length, listed = videos + list.skipped
-  const meta = [
-    list.author,
-    list.total > listed ? `the first ${videos} of ${list.total} videos` : `${videos} ${videos === 1 ? 'video' : 'videos'}`,
-    list.skipped && `${list.skipped} private or deleted`
-  ]
-  showGroup({ items: list.videos, folder: list.title || 'Playlist' }, list.title || 'Playlist', meta.filter(Boolean).join(' · '))
+  showChoice({ links })
 }
 
 // The playlist a video link was copied from. Mixes (RD) never end, and WL and LL are private to you.
@@ -96,16 +145,6 @@ function listOf(link) {
     const id = url.searchParams.get('list')
     return /(^|\.)(youtube\.com|youtu\.be)$/.test(url.hostname) && id && !/^(RD|WL|LL)/.test(id) ? id : null
   } catch { return null }
-}
-
-function showOne(video, link) {
-  const options = video.heights.map((h) => [`MP4 video, ${nameOf(h)}`, h])
-  if (!options.length && video.hasVideo) options.push(['MP4 video, best quality', 'best'])
-  if (video.hasAudio) options.push(['MP3 audio only', 'mp3'])
-  const meta = [video.author, video.count > 1 && `${video.count} videos`, video.duration && clock(video.duration)]
-  showSubtitles(subtitleOptions(video.subtitles))
-  // Start on Full HD, or the best quality below it.
-  showChoice({ video, list: listOf(link) }, video.title, meta.filter(Boolean).join(' · '), video.thumbnail, options, video.heights.find((h) => h <= 1080))
 }
 
 $('link').addEventListener('paste', (e) => {
@@ -140,19 +179,28 @@ async function lookUp(link) {
   finding = false
   refreshButtons()
   if (r.error) return say(r.error, true)
-  say('')
-  if (r.value.playlist) showPlaylist(r.value.playlist)
-  else showOne(r.value.video, link)
+  const { playlist, video } = r.value
+  if (playlist) showChoice({ playlist: { ...playlist, title: playlist.title || 'Playlist' } })
+  else showChoice({ video, list: listOf(link) })
 }
 
 $('downloadBtn').addEventListener('click', () => {
+  const { video, playlist, links } = chosen
   const want = $('format').value
   const sub = want !== 'mp3' && $('sub').value ? JSON.parse($('sub').value) : null
-  const wanted = chosen.items
-    ? chosen.items.map((i) => ({ url: i.url, title: i.title, folder: chosen.folder, want, sub }))
-    : [{ url: chosen.video.url, title: chosen.video.title, video: chosen.video, want, sub }]
-  const added = wanted.filter((w) => !queue.some((i) => i.url === w.url && i.want === w.want && i.folder === w.folder && ['waiting', 'active'].includes(i.state)))
-  added.forEach(addItem)
+  const name = $('nameRow').hidden ? '' : $('name').value.trim()
+  let wanted
+  if (video) {
+    const changed = name && name !== video.title.slice(0, 110).trim()
+    wanted = [{ url: video.url, title: video.title, video, name: changed ? name : null }]
+  } else {
+    const all = playlist ? playlist.videos : links.map((url) => ({ url, title: url }))
+    const folder = playlist && ($('listFolder').value.trim() || playlist.title)
+    wanted = all.map((v, i) => ({ url: v.url, title: v.title, folder: folder || undefined, name: name ? numbered(name, i, all.length) : null }))
+  }
+  const same = (w) => (i) => i.url === w.url && i.want === want && i.folder === w.folder && isUnfinished(i)
+  const added = wanted.filter((w) => !queue.some(same(w)))
+  added.forEach((w) => addItem({ ...w, want, sub }))
   say(added.length === wanted.length ? '' : added.length ? 'Videos already in the queue were left out.' : 'That is already in the queue.')
   chosen = null
   $('video').hidden = true
@@ -161,186 +209,94 @@ $('downloadBtn').addEventListener('click', () => {
   work()
 })
 
-// ---- The queue ----
-
-const queue = []
-let running = false
-
-function make(tag, className, text = '') {
-  const el = document.createElement(tag)
-  el.className = className
-  el.textContent = text
-  return el
-}
-
-function addItem(item) {
-  item.row = make('li')
-  item.name = make('span', 'name')
-  item.name.dir = 'auto'
-  item.status = make('span', 'state muted')
-  item.actions = make('div', 'actions')
-  item.bar = document.createElement('progress')
-  item.bar.max = 100
-  item.row.append(item.name, item.status, item.actions, item.bar)
-  queue.push(item)
-  $('items').append(item.row)
-  setState(item, 'waiting', 'Waiting')
-}
-
-function setState(item, state, text) {
-  item.state = state
-  item.name.textContent = item.name.title = item.title
-  item.status.textContent = text
-  item.status.classList.toggle('error', state === 'failed' && text !== 'Cancelled')
-  item.bar.hidden = state !== 'active'
-  item.bar.removeAttribute('value')
-  const buttons = {
-    waiting: [['Remove', remove]],
-    active: [['Cancel', cancel]],
-    done: [['Show in folder', show], ['Remove', remove]],
-    failed: [['Try again', retry], ['Remove', remove]]
-  }[state]
-  item.actions.replaceChildren(...buttons.map(([label, action]) => {
-    const b = make('button', '', label)
-    b.type = 'button'
-    if (label === 'Remove') b.title = 'Takes it off this list. Saved files stay where they are.'
-    b.addEventListener('click', () => action(item))
-    return b
-  }))
-  refreshQueue()
-}
-
-// Items that failed stay on the list until they are tried again or removed.
-const isOver = (i) => i.state === 'done' || i.status.textContent === 'Cancelled'
-
-function refreshQueue() {
-  $('queue').hidden = !queue.length
-  $('clearBtn').hidden = !queue.some(isOver)
-  // One waiting or running item has its own button for this.
-  $('stopBtn').hidden = queue.filter((i) => ['waiting', 'active'].includes(i.state)).length < 2
-}
-
-function remove(item) {
-  queue.splice(queue.indexOf(item), 1)
-  item.row.remove()
-  refreshQueue()
-}
-function retry(item) {
-  // To the end of the line, behind whatever is waiting.
-  queue.push(...queue.splice(queue.indexOf(item), 1))
-  $('items').append(item.row)
-  setState(item, 'waiting', 'Waiting')
-  work()
-}
-function cancel(item) {
-  item.stop = true
-  item.actions.querySelector('button').disabled = true
-  window.api.cancel()
-}
-async function show(item) {
-  const r = await window.api.showFile(item.saved)
-  if (r.error) say(r.error, true)
-}
-
-$('stopBtn').addEventListener('click', () => {
-  queue.filter((i) => i.state === 'waiting').forEach((i) => setState(i, 'failed', 'Cancelled'))
-  queue.filter((i) => i.state === 'active').forEach(cancel)
-})
-$('clearBtn').addEventListener('click', () => queue.filter(isOver).forEach(remove))
-
-// Turns "up to 1080p" into something this video really has.
-function settle(video, want) {
-  if (want === 'mp3') return video.hasAudio ? { kind: 'mp3' } : { error: 'This video has no sound, so there is nothing to save as MP3.' }
-  if (!video.hasVideo) return { kind: 'mp3' }
-  const height = video.heights.find((h) => h <= Number(want)) ?? video.heights.at(-1)
-  return { kind: 'mp4', height: height ?? null }
-}
-
-// A language becomes what this video has: subtitles by a person first, then the automatic ones.
-function settleSubtitle(video, sub) {
-  if (!sub?.language) return sub
-  const fits = (s) => s.code === sub.language || s.code.startsWith(`${sub.language}-`)
-  const found = video.subtitles.find((s) => !s.auto && fits(s)) ?? video.subtitles.find(fits)
-  return found ? { code: found.code, auto: found.auto } : null
-}
-
-async function download(item) {
-  item.stop = false
-  setState(item, 'active', item.video ? 'Starting...' : 'Looking for the video...')
-  if (!item.video) {
-    const r = await window.api.info(item.url, true)
-    if (r.error) return r
-    item.video = r.value.video
-    item.title = item.video.title
-    setState(item, 'active', 'Starting...')
-  }
-  if (item.stop) return { cancelled: true }
-  const choice = settle(item.video, item.want)
-  if (choice.error) return choice
-  const subtitle = choice.kind === 'mp4' ? settleSubtitle(item.video, item.sub) : null
-  item.missing = item.sub && !subtitle
-  return window.api.download({ url: item.video.url, kind: choice.kind, height: choice.height ?? null, subfolder: item.folder ?? null, subtitle })
-}
-
-async function work() {
-  if (running) return
-  running = true
-  refreshButtons()
-  let item
-  while ((item = queue.find((i) => i.state === 'waiting'))) {
-    const r = await download(item)
-    if (r.cancelled) setState(item, 'failed', 'Cancelled')
-    else if (r.error) setState(item, 'failed', r.error)
-    else {
-      item.saved = r.value.id
-      const saved = r.value.count > 1 ? `Saved ${r.value.count} files` : 'Saved'
-      setState(item, 'done', r.value.subtitles ? `${saved} with subtitles`
-        : r.value.subtitles === false ? `${saved}, but the subtitles could not be downloaded`
-          : item.missing ? `${saved}. It has no ${item.sub.language ? languageName(item.sub.language) + ' ' : ''}subtitles` : saved)
-    }
-  }
-  running = false
-  refreshButtons()
-}
-
-window.api.onProgress((p) => {
-  const item = queue.find((i) => i.state === 'active')
-  if (!item) return
-  // Cancel was pressed just before the download itself began.
-  if (item.stop) return window.api.cancel()
-  if (p.stage === 'finishing' || p.stage === 'subtitles') {
-    item.status.textContent = p.stage === 'subtitles' ? 'Getting the subtitles...' : 'Finishing the file...'
-    return item.bar.removeAttribute('value')
-  }
-  if (p.percent === null) item.bar.removeAttribute('value')
-  else item.bar.value = p.percent
-  const part = p.count > 1 ? ` ${p.item} of ${p.count}` : ''
-  item.status.textContent = [
-    (p.stage === 'audio' ? 'Downloading audio' : 'Downloading video') + part,
-    p.percent !== null && `${Math.floor(p.percent)}%`,
-    p.speed && `${(p.speed / 1048576).toFixed(1)} MB/s`,
-    p.eta && `${clock(p.eta)} left`
-  ].filter(Boolean).join(' · ')
-})
-
-// ---- The bottom bar ----
-
-$('folderBtn').addEventListener('click', async () => {
-  const r = await window.api.chooseFolder()
-  if (r.error) say(r.error, true)
-  else $('folder').textContent = r.value
-})
-$('updateBtn').addEventListener('click', async () => {
-  updating = true
-  refreshButtons()
-  say('Updating the downloader...')
-  const r = await window.api.update()
-  updating = false
-  refreshButtons()
-  say(r.error || 'The downloader is up to date.', !!r.error)
-})
-
 // Some sites do not let other apps show their pictures.
 $('thumb').addEventListener('error', () => { $('thumb').hidden = true })
 
-window.api.folder().then((r) => { $('folder').textContent = r.value })
+// ---- The bottom bar ----
+
+function showFolder(r) {
+  if (r.error) say(r.error, true)
+  else $('folder').textContent = $('folder').title = r.value
+}
+$('folderBtn').addEventListener('click', async () => showFolder(await window.api.chooseFolder()))
+$('openBtn').addEventListener('click', async () => {
+  const r = await window.api.openFolder()
+  if (r.error) say(r.error, true)
+})
+
+// ---- Settings ----
+
+let updated = false // whether the result of an update is on the page
+
+function setLanguage(code) {
+  language = code
+  translatePage()
+  $('language').value = code
+  fill($('quality'), groupFormats())
+  $('quality').value = settings.quality
+  fill($('subtitles'), [[t('No subtitles'), ''], ...LANGUAGES.map(([name, c]) => [t(name), c])])
+  $('subtitles').value = settings.subtitles
+  if (chosen) {
+    const keep = [$('format').value, $('sub').value]
+    showWords()
+    ;[$('format').value, $('sub').value] = keep
+    refreshRows()
+  }
+  if (message) $('message').textContent = textOf(message)
+  updated = false
+  queue.forEach(showItem)
+  showQueue()
+  refreshButtons()
+}
+
+async function keep(key, value) {
+  settings[key] = value
+  const r = await window.api.setSetting(key, value)
+  if (r.error) say(r.error, true)
+}
+
+$('language').addEventListener('change', () => {
+  setLanguage($('language').value)
+  keep('language', language)
+})
+for (const key of ['quality', 'subtitles']) $(key).addEventListener('change', () => keep(key, $(key).value))
+
+$('settingsBtn').addEventListener('click', () => {
+  updated = false
+  refreshButtons()
+  $('settings').showModal()
+})
+$('closeBtn').addEventListener('click', () => $('settings').close())
+
+$('updateBtn').addEventListener('click', async () => {
+  updating = updated = true
+  refreshButtons()
+  $('updateText').textContent = t('Updating the downloader...')
+  const r = await window.api.update()
+  updating = false
+  refreshButtons()
+  $('updateText').textContent = t(r.error || 'The downloader is up to date.')
+})
+
+// The first time, the user chooses the language before anything else.
+$('welcome').addEventListener('cancel', (e) => e.preventDefault())
+for (const b of $('welcome').querySelectorAll('button')) {
+  b.addEventListener('click', () => {
+    setLanguage(b.dataset.language)
+    keep('language', language)
+    $('welcome').close()
+    $('link').focus()
+  })
+}
+
+async function start() {
+  const r = await window.api.settings()
+  const { language: known, version, ...rest } = r.value ?? {}
+  if (rest.quality === 'mp3' || HEIGHTS.includes(Number(rest.quality))) settings.quality = rest.quality
+  if (LANGUAGES.some(([, code]) => code === rest.subtitles)) settings.subtitles = rest.subtitles
+  $('version').textContent = version ?? ''
+  setLanguage(known === 'ar' ? 'ar' : 'en')
+  if (known !== 'ar' && known !== 'en') $('welcome').showModal()
+  showFolder(await window.api.folder())
+}
+start()

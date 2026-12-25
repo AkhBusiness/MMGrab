@@ -12,6 +12,10 @@ window.api = {
   cancel: () => call('cancel'),
   folder: () => call('folder'),
   chooseFolder: () => call('choose_folder'),
+  openFolder: () => call('open_folder'),
   showFile: (id) => call('show_file', { id }),
+  missing: () => call('missing'),
+  settings: () => call('settings'),
+  setSetting: (key, value) => call('set_setting', { key, value }),
   onProgress: (fn) => window.__TAURI__.event.listen('progress', (e) => fn(e.payload))
 }
