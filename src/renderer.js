@@ -242,6 +242,7 @@ function setLanguage(code) {
     ;[$('format').value, $('sub').value] = keep
     refreshRows()
   }
+  showNews()
   if (message) $('message').textContent = textOf(message)
   updated = false
   queue.forEach(showItem)
@@ -289,6 +290,33 @@ for (const b of $('welcome').querySelectorAll('button')) {
   })
 }
 
+// ---- New versions ----
+
+let newer = null
+function showNews() {
+  $('news').hidden = !newer
+  $('newsText').textContent = newer ? t('MMGrab {version} is available.', { version: newer }) : ''
+}
+function isNewer(a, b) {
+  const [x, y] = [a, b].map((v) => v.split('.').map(Number))
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]
+  return false
+}
+// Says nothing when it does not work: being offline is no reason to bother anyone.
+async function checkVersion(current) {
+  try {
+    const r = await fetch('https://api.github.com/repos/AkhBusiness/MMGrab/releases/latest', { cache: 'no-store' })
+    const latest = r.ok && /^v?(\d+\.\d+\.\d+)$/.exec((await r.json()).tag_name)?.[1]
+    if (latest && isNewer(latest, current)) newer = latest
+  } catch { return }
+  showNews()
+}
+$('getBtn').addEventListener('click', async () => {
+  const r = await window.api.openRelease()
+  if (r.error) say(r.error, true)
+})
+$('laterBtn').addEventListener('click', () => { newer = null; showNews() })
+
 async function start() {
   const r = await window.api.settings()
   const { language: known, version, ...rest } = r.value ?? {}
@@ -297,6 +325,8 @@ async function start() {
   $('version').textContent = version ?? ''
   setLanguage(known === 'ar' ? 'ar' : 'en')
   if (known !== 'ar' && known !== 'en') $('welcome').showModal()
+  await loadQueue()
   showFolder(await window.api.folder())
+  if (version) checkVersion(version)
 }
 start()

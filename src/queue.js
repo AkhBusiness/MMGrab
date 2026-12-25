@@ -44,7 +44,8 @@ function clock(s) {
 
 // ---- Items ----
 
-function addItem(item) {
+function addItem(item, state = 'waiting') {
+  item.id ??= crypto.randomUUID().replaceAll('-', '')
   item.row = make('li', 'item')
   item.label = make('span', 'name')
   item.label.dir = 'auto'
@@ -55,7 +56,7 @@ function addItem(item) {
   item.row.append(item.label, item.status, item.actions, item.bar)
   queue.push(item)
   placeOf(item).append(item.row)
-  setState(item, 'waiting', 'Waiting')
+  setState(item, state)
 }
 
 const BUTTONS = {
@@ -68,9 +69,21 @@ const BUTTONS = {
   cancelled: [['Try again', retry], ['Remove', remove]]
 }
 
+// What an item says in each state. Everything it needs is kept on the item, and saved with it.
+function describe(item) {
+  switch (item.state) {
+    case 'waiting': return 'Waiting'
+    case 'paused': return item.percent ? () => t('Paused at {percent}%', item) : 'Paused'
+    case 'done': return () => savedText(item.result)
+    case 'missing': return 'The file was deleted or moved.'
+    case 'cancelled': return 'Cancelled'
+    case 'failed': return item.error
+  }
+}
+
 function setState(item, state, text) {
   item.state = state
-  item.text = text
+  item.text = text ?? describe(item)
   item.bar.hidden = state !== 'active'
   item.bar.removeAttribute('value')
   showItem(item)
@@ -93,18 +106,27 @@ function stop(item, why) {
 }
 function pause(item) {
   if (item.state === 'active') stop(item, 'paused')
-  else setState(item, 'paused', 'Paused')
+  else setState(item, 'paused')
 }
 function resume(item) {
-  setState(item, 'waiting', 'Waiting')
+  setState(item, 'waiting')
   work()
 }
 function cancel(item) {
   if (item.state === 'active') stop(item, 'cancelled')
-  else setState(item, 'cancelled', 'Cancelled')
+  else {
+    discard(item)
+    setState(item, 'cancelled')
+  }
+}
+// Unfinished files are only worth keeping while the download can still go on.
+function discard(item) {
+  item.percent = null
+  window.api.discard(item.id)
 }
 function remove(item) {
   if (item.state === 'active') return stop(item, 'removed')
+  discard(item)
   queue.splice(queue.indexOf(item), 1)
   item.row.remove()
   refreshQueue()
@@ -128,10 +150,8 @@ async function findMissing() {
   if (r.error) return
   for (const item of queue) {
     const gone = r.value.includes(item.saved)
-    if (item.state === 'done' && gone) {
-      item.savedText = item.text
-      setState(item, 'missing', 'The file was deleted or moved.')
-    } else if (item.state === 'missing' && !gone) setState(item, 'done', item.savedText)
+    if (item.state === 'done' && gone) setState(item, 'missing')
+    else if (item.state === 'missing' && !gone) setState(item, 'done')
   }
 }
 window.addEventListener('focus', findMissing)
@@ -194,7 +214,42 @@ let refreshing = false
 function refreshQueue() {
   if (refreshing) return
   refreshing = true
-  queueMicrotask(() => { refreshing = false; showQueue() })
+  queueMicrotask(() => { refreshing = false; showQueue(); saveQueue() })
+}
+
+// ---- Keeping the queue for the next time ----
+
+let loaded = false
+let saving = false
+let changed = false
+
+function saveQueue() {
+  changed = true
+  if (!loaded || saving) return
+  saving = true
+  // A little later, so that many changes at once are saved together.
+  setTimeout(async () => {
+    changed = false
+    const r = await window.api.saveQueue(queue.map(({ id, url, title, name, folder, want, sub, state, percent, error, result, saved }) =>
+      ({ id, url, title, name, folder, want, sub, state, percent, error, result, saved })))
+    if (r.error) say(r.error, true)
+    saving = false
+    if (changed) saveQueue()
+  }, 300)
+}
+
+// Downloads that were not finished come back paused, so that nothing starts by itself.
+async function loadQueue() {
+  const r = await window.api.loadQueue()
+  for (const item of r.value ?? []) {
+    if (!item.id || !item.url || !BUTTONS[item.state]) continue
+    for (const key of ['folder', 'name']) item[key] ??= undefined
+    if (item.state === 'missing') item.state = 'done'
+    if (item.state === 'done' && (item.saved === null || !item.result)) continue
+    addItem(item, canPause(item) ? 'paused' : item.state)
+  }
+  loaded = true
+  findMissing()
 }
 
 function showQueue() {
@@ -253,7 +308,6 @@ function settleSubtitle(video, sub) {
 
 async function download(item) {
   item.stop = null
-  item.percent = null
   setState(item, 'active', item.video ? 'Starting...' : 'Looking for the video...')
   if (!item.video) {
     const r = await window.api.info(item.url, true)
@@ -266,19 +320,18 @@ async function download(item) {
   const choice = settle(item.video, item.want)
   if (choice.error) return choice
   const subtitle = choice.kind === 'mp4' ? settleSubtitle(item.video, item.sub) : null
-  item.noSubtitles = item.sub && !subtitle
+  item.noSubtitles = !!item.sub && !subtitle
   // Two videos with the same title would end up as the same file. Giving the second one's title as
   // a chosen name makes the app look for a free one.
   const twin = queue.slice(0, queue.indexOf(item)).some((i) => i.url !== item.url && i.title === item.title && !i.name && i.folder === item.folder)
   return window.api.download({
-    url: item.video.url, kind: choice.kind, height: choice.height ?? null,
+    id: item.id, url: item.video.url, kind: choice.kind, height: choice.height ?? null,
     subfolder: item.folder ?? null, name: item.name || (twin ? item.title : null), subtitle
   })
 }
 
-function savedText(item, { count, subtitles }) {
-  const { noSubtitles } = item
-  return () => [
+function savedText({ count, subtitles, noSubtitles }) {
+  return [
     count > 1 ? t('Saved {count} files', { count }) : t('Saved'),
     subtitles && t('With subtitles'),
     subtitles === false && t('The subtitles could not be downloaded'),
@@ -294,14 +347,19 @@ async function work() {
   while ((item = queue.find((i) => i.state === 'waiting'))) {
     const r = await download(item)
     const why = item.stop
-    const percent = item.percent
     item.stop = null
     if (r.value) {
-      item.saved = r.value.id
-      setState(item, 'done', savedText(item, r.value))
-    } else if (r.cancelled && why === 'paused') setState(item, 'paused', percent ? () => t('Paused at {percent}%', { percent }) : 'Paused')
-    else if (r.cancelled) setState(item, 'cancelled', 'Cancelled')
-    else setState(item, 'failed', r.error)
+      const { id, count, subtitles } = r.value
+      item.saved = id
+      item.result = { count, subtitles, noSubtitles: item.noSubtitles }
+      item.percent = null
+      setState(item, 'done')
+    } else if (r.cancelled && why === 'paused') setState(item, 'paused')
+    else if (r.cancelled) cancel(Object.assign(item, { state: 'paused' }))
+    else {
+      item.error = r.error
+      setState(item, 'failed')
+    }
     if (why === 'removed') remove(item)
   }
   running = false

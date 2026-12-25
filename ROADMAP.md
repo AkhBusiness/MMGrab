@@ -10,4 +10,5 @@ Everything here is planned before 1.0.0. Fixes in between raise the last number 
 | 0.5.0 | Playlists: download a whole YouTube playlist | Done |
 | 0.6.0 | Subtitles: save them with the video | Done |
 | 0.7.0 | Arabic and English, queue filters, pause, playlist groups, your own file names, settings | Done |
+| 0.8.0 | The queue is kept after closing, a notice about new versions, cancelled downloads leave nothing behind | Done |
 | 1.0.0 | First public release, once all of the above work | Next |

@@ -33,6 +33,10 @@ const ARABIC = {
   'Version': 'الإصدار',
   'Close': 'إغلاق',
 
+  'MMGrab {version} is available.': 'يتوفر الإصدار {version} من MMGrab.',
+  'Get it': 'الحصول عليه',
+  'Later': 'لاحقًا',
+
   'All': 'الكل',
   'In progress': 'قيد التنزيل',
   'Paused': 'متوقف مؤقتًا',
@@ -121,6 +125,8 @@ const ARABIC = {
   'Something went wrong.': 'حدث خطأ ما.',
   'Could not save the folder choice.': 'تعذر حفظ اختيار المجلد.',
   'Could not save the setting.': 'تعذر حفظ الإعداد.',
+  'Could not save the queue.': 'تعذر حفظ قائمة التنزيل.',
+  'Could not open the download page.': 'تعذر فتح صفحة التنزيل.',
   'Could not open the folder.': 'تعذر فتح المجلد.',
   'The file was deleted or moved.': 'حُذف الملف أو نُقل.'
 }

@@ -6,7 +6,7 @@
   "app": {
     "withGlobalTauri": true,
     "windows": [{ "title": "MMGrab", "width": 760, "height": 640, "minWidth": 520, "minHeight": 560 }],
-    "security": { "csp": "default-src 'self'; img-src 'self' https:; connect-src ipc: http://ipc.localhost" }
+    "security": { "csp": "default-src 'self'; img-src 'self' https:; connect-src ipc: http://ipc.localhost https://api.github.com" }
   },
   "bundle": {
     "active": true,

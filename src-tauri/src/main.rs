@@ -1,18 +1,22 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod store;
 mod ytdlp;
 
 use pmm_common::settings::Settings;
 use serde::Serialize;
+use serde_json::{json, Value};
 use std::{collections::HashMap, path::PathBuf, sync::Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
+use store::Store;
 use ytdlp::{Failure, Found, Wanted, YtDlp};
 
 struct Shared {
     yt: YtDlp,
     settings: Settings,
+    store: Store,
     /// The files of every download since the app opened. The page knows them by their place in this list.
     saved: Mutex<Vec<Vec<PathBuf>>>,
 }
@@ -102,6 +106,49 @@ fn open_folder(app: AppHandle, shared: State<Shared>) -> Result<(), Failure> {
     app.opener().open_path(folder.to_string_lossy(), None::<&str>).map_err(|_| Failure::new("Could not open the folder."))
 }
 
+/// Deletes what a cancelled download left behind.
+#[tauri::command(async)]
+fn discard(id: String, shared: State<Shared>) {
+    shared.yt.discard(&id)
+}
+
+/// The page knows saved files only by number, so their paths are added here and taken out again on loading.
+#[tauri::command(async)]
+fn save_queue(mut items: Vec<Value>, shared: State<Shared>) -> Result<(), Failure> {
+    let saved = shared.saved.lock().unwrap().clone();
+    for item in &mut items {
+        let files = item["saved"].as_u64().and_then(|id| saved.get(id as usize));
+        if let Some(files) = files {
+            item["files"] = json!(files);
+        }
+    }
+    let more = if items.is_empty() { Value::Null } else { shared.yt.remember() };
+    shared.store.save(&json!({ "items": items, "more": more })).map_err(|_| Failure::new("Could not save the queue."))
+}
+
+#[tauri::command(async)]
+fn load_queue(shared: State<Shared>) -> Vec<Value> {
+    let mut all = shared.store.load();
+    shared.yt.restore(&all["more"]);
+    let mut items = all["items"].as_array_mut().map(std::mem::take).unwrap_or_default();
+    items.retain(Value::is_object);
+    let mut saved = shared.saved.lock().unwrap();
+    for item in &mut items {
+        let files: Vec<PathBuf> = serde_json::from_value(item["files"].take()).unwrap_or_default();
+        item["saved"] = if files.is_empty() { Value::Null } else { json!(saved.len()) };
+        if !files.is_empty() {
+            saved.push(files);
+        }
+    }
+    items
+}
+
+#[tauri::command(async)]
+fn open_release(app: AppHandle) -> Result<(), Failure> {
+    let page = "https://github.com/AkhBusiness/MMGrab/releases/latest";
+    app.opener().open_url(page, None::<&str>).map_err(|_| Failure::new("Could not open the download page."))
+}
+
 /// What the page may keep in the settings file.
 const CHOICES: [&str; 3] = ["language", "quality", "subtitles"];
 
@@ -130,12 +177,15 @@ fn main() {
             app.manage(Shared {
                 yt: YtDlp::new(tools),
                 settings: Settings::new("MMGrab"),
+                // The same folder as the settings.
+                store: Store::new(&std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join("MMGrab")),
                 saved: Mutex::default(),
             });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            info, download, update, cancel, folder, choose_folder, open_folder, show_file, missing, settings, set_setting
+            info, download, update, cancel, folder, choose_folder, open_folder, show_file, missing, settings, set_setting,
+            discard, save_queue, load_queue, open_release
         ])
         .on_window_event(|window, event| {
             // Do not leave a download running after the window is gone.

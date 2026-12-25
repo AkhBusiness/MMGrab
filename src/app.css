@@ -1,5 +1,6 @@
 header h1 { margin: 0; }
 header { margin-bottom: 20px; }
+#news { margin-bottom: 20px; padding: 10px 14px; border: 1px solid var(--accent); border-radius: 8px; }
 .field { margin-bottom: 16px; }
 .hint { margin-top: 4px; font-size: 13px; }
 /* A title keeps its own direction, but lines up with the rest of the page. */
@@ -10,7 +11,7 @@ header { margin-bottom: 20px; }
 
 #queue h2 { margin: 0; }
 #queue .actions, .group .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-#queue button, footer button, #inList button, #settingsBtn { height: 32px; padding: 0 10px; font-size: 13px; }
+#queue button, footer button, #inList button, #settingsBtn, #news button { height: 32px; padding: 0 10px; font-size: 13px; }
 #inList { margin-bottom: 16px; }
 #inList button { margin-inline-start: 6px; }
 #filters { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }

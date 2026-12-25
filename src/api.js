@@ -15,6 +15,10 @@ window.api = {
   openFolder: () => call('open_folder'),
   showFile: (id) => call('show_file', { id }),
   missing: () => call('missing'),
+  discard: (id) => call('discard', { id }),
+  saveQueue: (items) => call('save_queue', { items }),
+  loadQueue: () => call('load_queue'),
+  openRelease: () => call('open_release'),
   settings: () => call('settings'),
   setSetting: (key, value) => call('set_setting', { key, value }),
   onProgress: (fn) => window.__TAURI__.event.listen('progress', (e) => fn(e.payload))

@@ -16,6 +16,9 @@ use url::Url;
 /// More than this from one playlist would be too much for the list on the page.
 const MAX_PLAYLIST: usize = 1000;
 
+/// Unfinished files stay in here, inside the save folder, until the download is complete.
+const UNFINISHED: &str = "MMGrab unfinished";
+
 /// What the page shows when something does not work.
 #[derive(Debug, Serialize)]
 pub struct Failure {
@@ -80,6 +83,8 @@ pub struct WantedSubtitle {
 
 #[derive(Deserialize)]
 pub struct Wanted {
+    /// Which item of the queue this is.
+    id: String,
     url: String,
     kind: Kind,
     height: Option<u64>,
@@ -143,6 +148,8 @@ pub struct YtDlp {
     found_count: AtomicU32,
     /// Chosen file names in use since the app opened, and which download each belongs to.
     names: Mutex<HashMap<PathBuf, String>>,
+    /// Where the unfinished files of each queue item are.
+    parts: Mutex<HashMap<String, PathBuf>>,
 }
 
 impl YtDlp {
@@ -156,6 +163,7 @@ impl YtDlp {
             found_dir,
             found_count: AtomicU32::new(0),
             names: Mutex::default(),
+            parts: Mutex::default(),
         }
     }
 
@@ -197,6 +205,11 @@ impl YtDlp {
 
     pub fn download(&self, wanted: &Wanted, folder: &Path, mut on_progress: impl FnMut(Progress)) -> Result<Downloaded, Failure> {
         let link = check_url(&wanted.url)?;
+        if !is_id(&wanted.id) {
+            return Err(Failure::new("Something went wrong."));
+        }
+        // After a pause this is the same place as before, even if the save folder was changed.
+        let unfinished = self.parts.lock().unwrap().entry(wanted.id.clone()).or_insert_with(|| folder.join(UNFINISHED).join(&wanted.id)).clone();
         let folder = match &wanted.subfolder {
             Some(name) => folder.join(folder_name(name)),
             None => folder.to_owned(),
@@ -223,6 +236,8 @@ impl YtDlp {
         ]));
         let mut args = common.clone();
         args.extend(strings(&[
+            "-P",
+            &format!("temp:{}", unfinished.display()),
             "--newline",
             "--no-simulate",
             "--progress",
@@ -269,7 +284,34 @@ impl YtDlp {
         if files.is_empty() {
             return Err(Failure::new("The download finished but no file was saved."));
         }
+        self.discard(&wanted.id);
         Ok(Downloaded { files, subtitles })
+    }
+
+    /// Deletes what an item left unfinished.
+    pub fn discard(&self, id: &str) {
+        let Some(dir) = self.parts.lock().unwrap().remove(id) else { return };
+        // The path may come from the saved queue, so make sure it is one of ours before deleting.
+        let Some(parent) = dir.parent().filter(|p| is_id(id) && p.ends_with(UNFINISHED) && dir.ends_with(id)) else { return };
+        // Windows can hold on to the files for a moment after the downloader was stopped.
+        for _ in 0..10 {
+            if !dir.exists() || fs::remove_dir_all(&dir).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        // Only works once it is empty.
+        let _ = fs::remove_dir(parent);
+    }
+
+    /// What has to be remembered with the queue for paused downloads to go on later.
+    pub fn remember(&self) -> Value {
+        serde_json::json!({ "names": *self.names.lock().unwrap(), "parts": *self.parts.lock().unwrap() })
+    }
+
+    pub fn restore(&self, all: &Value) {
+        *self.names.lock().unwrap() = serde_json::from_value(all["names"].clone()).unwrap_or_default();
+        *self.parts.lock().unwrap() = serde_json::from_value(all["parts"].clone()).unwrap_or_default();
     }
 
     /// Adds "(2)" and so on when the name belongs to another video. Without this yt-dlp would take
@@ -354,6 +396,10 @@ fn check_url(text: &str) -> Result<String, Failure> {
         "http" | "https" => Ok(url.into()),
         _ => Err(Failure::new("Only http and https links work.")),
     }
+}
+
+fn is_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 40 && id.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
 /// yt-dlp reads language codes as search patterns, so only plain ones may pass.
@@ -666,6 +712,26 @@ mod tests {
         assert_eq!(name("Old", "mp3", "a"), "Old");
         assert_eq!((name("New", "mp4", "a"), name("new", "mp4", "b"), name("New", "mp4", "a")), ("New".into(), "new (2)".into(), "New".into()));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn discards_only_its_own_files() {
+        let dir = std::env::temp_dir().join(format!("mmgrab-parts-{}", std::process::id()));
+        let (one, two, other) = (dir.join(UNFINISHED).join("one"), dir.join(UNFINISHED).join("two"), dir.join("other"));
+        for d in [&one, &two, &other] {
+            fs::create_dir_all(d).unwrap();
+            fs::write(d.join("x.part"), "").unwrap();
+        }
+        let yt = YtDlp::new(PathBuf::new());
+        yt.restore(&json!({ "parts": { "one": one, "two": two, "other": other, "..": dir.join(UNFINISHED).join("..") } }));
+        for id in ["one", "other", "..", "unknown"] {
+            yt.discard(id);
+        }
+        assert!(!one.exists() && two.exists() && other.exists());
+        assert_eq!(yt.remember()["parts"], json!({ "two": two }));
+        yt.discard("two");
+        assert!(!dir.join(UNFINISHED).exists() && other.exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
