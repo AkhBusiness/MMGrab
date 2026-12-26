@@ -1,11 +1,11 @@
 {
   "name": "mmgrab",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "description": "Download video and audio from a link, on Windows",
   "private": true,
   "scripts": {
     "setup": "node common/scripts/fetch-tools.mjs vendor yt-dlp ffmpeg deno",
-    "ui": "node -e \"require('fs').cpSync('common/ui','src/common',{recursive:true})\"",
+    "ui": "node -e \"require('fs').cpSync('common/ui','src/common',{recursive:true});require('fs').cpSync('common/brand/MMGrab/MMGrab.svg','src/common/icon.svg')\"",
     "start": "tauri dev",
     "dist": "tauri build"
   },

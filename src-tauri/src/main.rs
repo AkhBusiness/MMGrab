@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod store;
+mod window;
 mod ytdlp;
 
 use pmm_common::settings::Settings;
@@ -150,7 +151,7 @@ fn open_release(app: AppHandle) -> Result<(), Failure> {
 }
 
 /// What the page may keep in the settings file.
-const CHOICES: [&str; 3] = ["language", "quality", "subtitles"];
+const CHOICES: [&str; 6] = ["language", "quality", "subtitles", "theme", "quick", "notify"];
 
 #[tauri::command]
 fn settings(app: AppHandle, shared: State<Shared>) -> HashMap<&'static str, String> {
@@ -160,10 +161,13 @@ fn settings(app: AppHandle, shared: State<Shared>) -> HashMap<&'static str, Stri
 }
 
 #[tauri::command]
-fn set_setting(key: String, value: String, shared: State<Shared>) -> Result<(), Failure> {
+fn set_setting(key: String, value: String, window: tauri::WebviewWindow, shared: State<Shared>) -> Result<(), Failure> {
     let failed = || Failure::new("Could not save the setting.");
     if !CHOICES.contains(&key.as_str()) {
         return Err(failed());
+    }
+    if key == "theme" {
+        let _ = window.set_theme(window::theme(Some(&value)));
     }
     shared.settings.set(&key, &value).map_err(|_| failed())
 }
@@ -200,23 +204,33 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let tools = app.path().resource_dir()?.join("vendor");
+            let settings = Settings::new("MMGrab");
+            let (theme, place) = (settings.get("theme"), settings.get("window"));
             app.manage(Shared {
                 yt: YtDlp::new(tools),
-                settings: Settings::new("MMGrab"),
+                settings,
                 // The same folder as the settings.
                 store: Store::new(&std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join("MMGrab")),
                 saved: Mutex::default(),
             });
+            window::open(app.handle(), window::theme(theme.as_deref()), place.as_deref())?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             info, download, update, cancel, folder, choose_folder, open_folder, show_file, missing, settings, set_setting,
-            discard, save_queue, load_queue, open_release
+            discard, save_queue, load_queue, open_release, window::taskbar, window::notify
         ])
         .on_window_event(|window, event| {
-            // Do not leave a download running after the window is gone.
-            if let tauri::WindowEvent::Destroyed = event {
-                window.state::<Shared>().yt.close();
+            let shared = window.state::<Shared>();
+            match event {
+                tauri::WindowEvent::CloseRequested { .. } => {
+                    if let Some(place) = window::place(window) {
+                        let _ = shared.settings.set("window", &place);
+                    }
+                }
+                // Do not leave a download running after the window is gone.
+                tauri::WindowEvent::Destroyed => shared.yt.close(),
+                _ => {}
             }
         })
         .run(tauri::generate_context!())

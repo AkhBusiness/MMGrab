@@ -1,3 +1,7 @@
+:root {
+  --accent: light-dark(#00764B, #24FFC4);
+  --on-accent: light-dark(#ffffff, #090D15);
+}
 header h1 { margin: 0; }
 header { margin-bottom: 20px; }
 #news { margin-bottom: 20px; padding: 10px 14px; border: 1px solid var(--accent); border-radius: 8px; }
@@ -7,6 +11,9 @@ header { margin-bottom: 20px; }
 #title, #message, .name, .state { text-align: left; }
 [dir="rtl"] :is(#title, #message, .name, .state) { text-align: right; }
 [dir="rtl"] #link:placeholder-shown { direction: rtl; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.check { display: flex; align-items: center; gap: 8px; margin: 0; }
+.check input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
 .muted.hint:empty { display: none; }
 
 #queue h2 { margin: 0; }
@@ -23,10 +30,16 @@ header { margin-bottom: 20px; }
 #items { margin-top: 12px; }
 #items li { border-top: 1px solid var(--line); }
 .item, .head { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; align-items: center; padding: 12px 0; }
+.item { grid-template-columns: 80px 1fr auto; }
+.item .name, .item .state { grid-column: 2; }
+.item .actions { grid-column: 3; }
+.thumb { grid-column: 1; grid-row: 1 / span 2; width: 80px; height: 45px; border-radius: 4px; overflow: hidden; background: var(--line); }
+.thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .state { grid-column: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; font-variant-numeric: tabular-nums; }
 .state.error { color: var(--error); }
-.item .actions, .head .actions { grid-column: 2; grid-row: 1 / span 2; }
+.item .actions, .head .actions { grid-row: 1 / span 2; }
+.head .actions { grid-column: 2; }
 .item progress, .head progress { grid-column: 1 / -1; margin: 6px 0 0; }
 .group ul { margin-inline-start: 22px !important; }
 #queue .toggle { display: flex; align-items: center; gap: 8px; min-width: 0; height: auto; padding: 0; border: 0; background: none; font-size: inherit; }

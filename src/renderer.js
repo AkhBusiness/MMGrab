@@ -5,7 +5,9 @@ const nameOf = (h) => (language === 'en' && NAMES[h]) || `${h}p`
 // Languages offered for several videos at once, when it is not known yet what each one has.
 const LANGUAGES = [['Arabic', 'ar'], ['English', 'en'], ['French', 'fr'], ['German', 'de'], ['Spanish', 'es'], ['Turkish', 'tr']]
 
-const settings = { quality: '1080', subtitles: '' }
+const THEMES = [['Same as Windows', 'system'], ['Light', 'light'], ['Dark', 'dark']]
+
+const settings = { quality: '1080', subtitles: '', theme: 'system', quick: 'off', notify: 'on' }
 
 let message = null
 function say(text, isError = false) {
@@ -16,7 +18,9 @@ function say(text, isError = false) {
 }
 function linksIn(text) {
   const all = text.split(/(?=https?:\/\/)/i).map((part) => part.trim().split(/\s/)[0].replace(/[,;]+$/, ''))
-  return [...new Set(all.filter((part) => /^https?:\/\//i.test(part)))]
+  const links = [...new Set(all.filter((part) => /^https?:\/\//i.test(part)))]
+  // A link may also be copied without its https:// part.
+  return links.length || !/^[^\s/:]+\.[^\s/:]+\/\S+$/.test(text.trim()) ? links : [`https://${text.trim()}`]
 }
 const fill = (select, options) => select.replaceChildren(...options.map(([text, value]) => new Option(text, value)))
 
@@ -28,7 +32,7 @@ let finding = false
 let updating = false
 
 function refreshButtons() {
-  $('link').disabled = $('findBtn').disabled = finding || updating
+  $('link').disabled = $('pasteBtn').disabled = $('findBtn').disabled = finding || updating
   $('downloadBtn').disabled = $('listBtn').disabled = updating
   $('downloadBtn').textContent = t(running || (chosen && !chosen.video) ? 'Add to queue' : 'Download')
   // Updating replaces the downloader, so it has to wait until nothing uses it.
@@ -136,6 +140,7 @@ $('names').addEventListener('change', () => {
 function showMany(links) {
   $('link').value = ''
   showChoice({ links })
+  if (settings.quick === 'on') addChosen()
 }
 
 // The playlist a video link was copied from. Mixes (RD) never end, and WL and LL are private to you.
@@ -163,6 +168,14 @@ $('find').addEventListener('submit', (e) => {
   lookUp(links[0] || text)
 })
 
+$('pasteBtn').addEventListener('click', async () => {
+  const links = linksIn(await navigator.clipboard.readText().catch(() => ''))
+  if (!links.length) return say('There is no link to paste. Copy one first.', true)
+  if (links.length > 1) return showMany(links)
+  $('link').value = links[0]
+  lookUp(links[0])
+})
+
 $('listBtn').addEventListener('click', () => {
   const link = `https://www.youtube.com/playlist?list=${encodeURIComponent(chosen.list)}`
   $('link').value = link
@@ -181,10 +194,14 @@ async function lookUp(link) {
   if (r.error) return say(r.error, true)
   const { playlist, video } = r.value
   if (playlist) showChoice({ playlist: { ...playlist, title: playlist.title || 'Playlist' } })
-  else showChoice({ video, list: listOf(link) })
+  else {
+    showChoice({ video, list: listOf(link) })
+    if (settings.quick === 'on') addChosen()
+  }
 }
 
-$('downloadBtn').addEventListener('click', () => {
+$('downloadBtn').addEventListener('click', addChosen)
+function addChosen() {
   const { video, playlist, links } = chosen
   const want = $('format').value
   const sub = want !== 'mp3' && $('sub').value ? JSON.parse($('sub').value) : null
@@ -207,7 +224,7 @@ $('downloadBtn').addEventListener('click', () => {
   $('link').value = ''
   $('link').focus()
   work()
-})
+}
 
 // Some sites do not let other apps show their pictures.
 $('thumb').addEventListener('error', () => { $('thumb').hidden = true })
@@ -229,10 +246,18 @@ $('openBtn').addEventListener('click', async () => {
 
 let updated = false // whether the result of an update is on the page
 
+function setTheme(name) {
+  settings.theme = name
+  // Empty follows Windows. The title bar is changed by the app itself.
+  document.documentElement.style.colorScheme = name === 'system' ? '' : name
+}
+
 function setLanguage(code) {
   language = code
   translatePage()
   $('language').value = code
+  fill($('theme'), THEMES.map(([name, value]) => [t(name), value]))
+  $('theme').value = settings.theme
   fill($('quality'), groupFormats())
   $('quality').value = settings.quality
   fill($('subtitles'), [[t('No subtitles'), ''], ...LANGUAGES.map(([name, c]) => [t(name), c])])
@@ -262,6 +287,12 @@ $('language').addEventListener('change', () => {
   keep('language', language)
 })
 for (const key of ['quality', 'subtitles']) $(key).addEventListener('change', () => keep(key, $(key).value))
+
+$('theme').addEventListener('change', () => {
+  setTheme($('theme').value)
+  keep('theme', settings.theme)
+})
+for (const key of ['quick', 'notify']) $(key).addEventListener('change', () => keep(key, $(key).checked ? 'on' : 'off'))
 
 $('settingsBtn').addEventListener('click', () => {
   updated = false
@@ -323,6 +354,11 @@ async function start() {
   const { language: known, version, ...rest } = r.value ?? {}
   if (rest.quality === 'mp3' || HEIGHTS.includes(Number(rest.quality))) settings.quality = rest.quality
   if (LANGUAGES.some(([, code]) => code === rest.subtitles)) settings.subtitles = rest.subtitles
+  if (THEMES.some(([, value]) => value === rest.theme)) setTheme(rest.theme)
+  for (const key of ['quick', 'notify']) {
+    if (rest[key] === 'on' || rest[key] === 'off') settings[key] = rest[key]
+    $(key).checked = settings[key] === 'on'
+  }
   $('version').textContent = version ?? ''
   setLanguage(known === 'ar' ? 'ar' : 'en')
   if (known !== 'ar' && known !== 'en') $('welcome').showModal()

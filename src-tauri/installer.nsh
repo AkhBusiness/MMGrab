@@ -25,6 +25,19 @@
   ${EndIf}
 !macroend
 
+; Windows shows an app's notifications under this name and picture. Without it they would need the
+; Start menu shortcut, which is a choice.
+!define NOTIFY_KEY "Software\Classes\AppUserModelId\${BUNDLEID}"
+
+!macro NSIS_HOOK_POSTINSTALL
+  WriteRegStr HKCU "${NOTIFY_KEY}" "DisplayName" "${PRODUCTNAME}"
+  WriteRegStr HKCU "${NOTIFY_KEY}" "IconUri" "$INSTDIR\icon.png"
+!macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  DeleteRegKey HKCU "${NOTIFY_KEY}"
+!macroend
+
 !macro NSIS_HOOK_PREFINISHPAGE
   !insertmacro PMM_SHORTCUTS_PAGE
 !macroend

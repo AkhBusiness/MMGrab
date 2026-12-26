@@ -44,16 +44,36 @@ function clock(s) {
 
 // ---- Items ----
 
+// A small picture for the list. YouTube's can be told from the link, so playlists have them at once.
+function pictureOf({ url, thumb }) {
+  const id = /^https?:\/\/(?:[\w-]+\.)*(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|live\/|embed\/)|youtu\.be\/)([\w-]{11})/.exec(url)?.[1]
+  return id ? `https://i.ytimg.com/vi/${id}/mqdefault.jpg` : /^https:/.test(thumb) ? thumb : null
+}
+function showPicture(item) {
+  const src = pictureOf(item)
+  if (item.picture.firstChild?.src === src || !src) return
+  const img = document.createElement('img')
+  img.alt = ''
+  img.loading = 'lazy'
+  // Some sites do not let other apps show their pictures, and some pictures are only there for a while.
+  img.addEventListener('error', () => img.remove())
+  img.src = src
+  item.picture.replaceChildren(img)
+}
+
 function addItem(item, state = 'waiting') {
   item.id ??= crypto.randomUUID().replaceAll('-', '').slice(0, 12)
   item.row = make('li', 'item')
+  item.picture = make('div', 'thumb')
+  item.thumb ??= item.video?.thumbnail
+  showPicture(item)
   item.label = make('span', 'name')
   item.label.dir = 'auto'
   item.status = make('span', 'state muted')
   item.actions = make('div', 'actions')
   item.bar = document.createElement('progress')
   item.bar.max = 100
-  item.row.append(item.label, item.status, item.actions, item.bar)
+  item.row.append(item.picture, item.label, item.status, item.actions, item.bar)
   queue.push(item)
   placeOf(item).append(item.row)
   setState(item, state)
@@ -223,19 +243,26 @@ let loaded = false
 let saving = false
 let changed = false
 
-function saveQueue() {
+async function writeQueue() {
+  changed = false
+  const r = await window.api.saveQueue(queue.map(({ id, url, title, name, folder, want, sub, state, percent, error, result, saved, thumb }) =>
+    ({ id, url, title, name, folder, want, sub, state, percent, error, result, saved, thumb })))
+  if (r.error) say(r.error, true)
+}
+
+async function saveQueue() {
   changed = true
   if (!loaded || saving) return
   saving = true
-  // A little later, so that many changes at once are saved together.
-  setTimeout(async () => {
-    changed = false
-    const r = await window.api.saveQueue(queue.map(({ id, url, title, name, folder, want, sub, state, percent, error, result, saved }) =>
-      ({ id, url, title, name, folder, want, sub, state, percent, error, result, saved })))
-    if (r.error) say(r.error, true)
-    saving = false
-    if (changed) saveQueue()
-  }, 300)
+  // At once, in case the window is closed next. What changes meanwhile is saved together, a little later.
+  while (changed) {
+    await writeQueue()
+    await new Promise((done) => setTimeout(done, 300))
+  }
+  // Once more, because the app adds where the unfinished files are, and knows that only after a download began.
+  await writeQueue()
+  saving = false
+  if (changed) saveQueue()
 }
 
 // Downloads that were not finished come back paused, so that nothing starts by itself.
@@ -314,6 +341,8 @@ async function download(item) {
     if (r.error) return r
     item.video = r.value.video
     item.title = item.video.title
+    item.thumb = item.video.thumbnail
+    showPicture(item)
     if (!item.stop) setState(item, 'active', 'Starting...')
   }
   if (item.stop) return { cancelled: true }
@@ -339,18 +368,59 @@ function savedText({ count, subtitles, noSubtitles }) {
   ].filter(Boolean).join(' · ')
 }
 
+// ---- The taskbar icon and the notification ----
+
+let ended = 0 // how many items the queue is through since it started working
+let part = 0 // how much of the running item is done, from 0 to 1
+let withPicture = null // the last video of a post that had a separate picture download
+let shown = null
+
+function showTaskbar(known) {
+  const count = ended + queue.filter(canPause).length
+  const percent = known && count ? Math.min(100, Math.floor((ended + part) / count * 100)) : null
+  const now = `${running} ${percent}`
+  if (now === shown) return
+  shown = now
+  window.api.taskbar(running, percent)
+}
+// The picture and the sound come one after the other, and the sound is the small one.
+function partOf({ stage, percent, item, count }) {
+  if (stage === 'video') withPicture = item
+  const one = stage === 'video' ? percent * 0.9 : withPicture === item ? 90 + percent * 0.1 : percent
+  return count > 1 ? (item - 1 + one / 100) / count : one / 100
+}
+
+// Only when the user is looking at something else.
+function tell(saved, failed) {
+  if (settings.notify !== 'on' || document.hasFocus() || !(saved.length + failed.length)) return
+  if (saved.length + failed.length === 1) {
+    const item = saved[0] ?? failed[0]
+    return window.api.notify(t(saved.length ? 'Download finished' : 'Download not successful'), item.name || item.title)
+  }
+  window.api.notify(t('The queue has finished'), [
+    saved.length && t('{count} saved', { count: saved.length }),
+    failed.length && t('{count} not successful', { count: failed.length })
+  ].filter(Boolean).join(' · '))
+}
+
 async function work() {
   if (running) return
   running = true
   refreshButtons()
-  let item
+  const saved = [], failed = []
+  let item, why
+  ended = 0
   while ((item = queue.find((i) => i.state === 'waiting'))) {
+    part = 0
+    withPicture = null
+    showTaskbar(false)
     const r = await download(item)
-    const why = item.stop
+    why = item.stop
     item.stop = null
     if (r.value) {
       const { id, count, subtitles } = r.value
       item.saved = id
+      saved.push(item)
       item.result = { count, subtitles, noSubtitles: item.noSubtitles }
       item.percent = null
       setState(item, 'done')
@@ -359,11 +429,16 @@ async function work() {
     else {
       item.error = r.error
       setState(item, 'failed')
+      failed.push(item)
     }
+    ended++
     if (why === 'removed') remove(item)
   }
   running = false
   refreshButtons()
+  showTaskbar(false)
+  // Stopped by hand is not finished.
+  if (!why) tell(saved, failed)
 }
 
 window.api.onProgress((p) => {
@@ -373,6 +448,8 @@ window.api.onProgress((p) => {
   if (item.stop) return window.api.cancel()
   const known = p.percent !== null
   item.percent = known ? Math.floor(p.percent) : null
+  if (known && p.stage !== 'finishing') part = Math.max(part, partOf(p))
+  if (known || part) showTaskbar(true)
   if (known) item.bar.value = p.percent
   else item.bar.removeAttribute('value')
   item.text = p.stage === 'subtitles' ? 'Getting the subtitles...' : p.stage === 'finishing' ? 'Finishing the file...' : () => [

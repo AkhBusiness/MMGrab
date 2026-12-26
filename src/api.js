@@ -19,6 +19,8 @@ window.api = {
   saveQueue: (items) => call('save_queue', { items }),
   loadQueue: () => call('load_queue'),
   openRelease: () => call('open_release'),
+  taskbar: (busy, percent = null) => call('taskbar', { busy, percent }),
+  notify: (title, text) => call('notify', { title, text }),
   settings: () => call('settings'),
   setSetting: (key, value) => call('set_setting', { key, value }),
   onProgress: (fn) => window.__TAURI__.event.listen('progress', (e) => fn(e.payload))

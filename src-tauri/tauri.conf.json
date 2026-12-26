@@ -5,18 +5,18 @@
   "build": { "frontendDist": "../src", "beforeDevCommand": "npm run ui", "beforeBuildCommand": "npm run ui" },
   "app": {
     "withGlobalTauri": true,
-    "windows": [{ "title": "MMGrab", "width": 760, "height": 640, "minWidth": 520, "minHeight": 560 }],
+    "windows": [{ "create": false, "title": "MMGrab", "width": 760, "height": 640, "minWidth": 520, "minHeight": 560 }],
     "security": { "csp": "default-src 'self'; img-src 'self' https:; connect-src ipc: http://ipc.localhost https://api.github.com" }
   },
   "bundle": {
     "active": true,
     "targets": "nsis",
     "publisher": "AkhBusiness",
-    "icon": ["icons/icon.ico", "icons/icon.png"],
-    "resources": { "../vendor/*": "vendor/", "../common/licenses/*": "licenses/", "../licenses/README.txt": "licenses/README.txt" },
+    "icon": ["../common/brand/MMGrab/MMGrab.ico", "../common/brand/MMGrab/PNG/MMGrab-256.png"],
+    "resources": { "../vendor/*": "vendor/", "../common/licenses/*": "licenses/", "../licenses/README.txt": "licenses/README.txt", "../common/brand/MMGrab/PNG/MMGrab-256.png": "icon.png" },
     "windows": {
       "webviewInstallMode": { "type": "downloadBootstrapper" },
-      "nsis": { "installMode": "currentUser", "installerIcon": "icons/icon.ico", "installerHooks": "installer.nsh" }
+      "nsis": { "installMode": "currentUser", "installerIcon": "../common/brand/MMGrab/MMGrab.ico", "uninstallerIcon": "../common/brand/MMGrab/MMGrab.ico", "installerHooks": "installer.nsh" }
     }
   }
 }
