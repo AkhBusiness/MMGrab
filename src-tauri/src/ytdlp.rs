@@ -214,15 +214,73 @@ impl YtDlp {
             Some(name) => folder.join(folder_name(name)),
             None => folder.to_owned(),
         };
-        let mut name = file_name(&link).to_owned();
-        if let Some(chosen) = &wanted.name {
-            let ext = if let Kind::Mp3 = wanted.kind { "mp3" } else { "mp4" };
-            let owner = format!("{link} {ext} {:?}", wanted.height);
-            // The videos of one post get a number each.
-            name = self.free_name(&folder, &clean_name(chosen), ext, &owner) + "%(playlist_index& {}|)s";
-        } else if let (Kind::Mp4, Some(h)) = (&wanted.kind, wanted.height) {
-            name += &format!(" [{h}p]");
+        let room = name_room(&[&folder, &unfinished]).ok_or_else(|| Failure::new(LONG_FOLDER))?;
+        let known = self.found.lock().unwrap().remove(&link);
+        let result = self.fetch(wanted, &link, &folder, &unfinished, room, known.as_deref(), &mut on_progress);
+        if let Some(file) = known {
+            let _ = fs::remove_file(file);
         }
+        let done = result?;
+        self.discard(&wanted.id);
+        Ok(done)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fetch(&self, wanted: &Wanted, link: &str, folder: &Path, unfinished: &Path, room: usize, known: Option<&Path>, on_progress: &mut impl FnMut(Progress)) -> Result<Downloaded, Failure> {
+        let ext = if let Kind::Mp3 = wanted.kind { "mp3" } else { "mp4" };
+        let owner = format!("{link} {ext} {:?}", wanted.height);
+        let mut chosen = wanted.name.clone();
+        let (files, common) = loop {
+            let name = if let Some(chosen) = &chosen {
+                // The videos of one post get a number each.
+                let short: String = chosen.chars().take(room).collect();
+                self.free_name(folder, &clean_name(&short), ext, &owner) + "%(playlist_index& {}|)s"
+            } else if let (Kind::Mp4, Some(h)) = (&wanted.kind, wanted.height) {
+                format!("{} [{h}p]", file_name(link, room))
+            } else {
+                file_name(link, room)
+            };
+            let common = self.common_args(folder, &name);
+            let (files, fetched, seconds) = self.fetch_as(wanted, link, unfinished, &common, known, on_progress)?;
+            // Two videos can have the same title. yt-dlp then takes the other one's file for this
+            // download, so ask for a name of its own.
+            if let (None, false, [file]) = (&chosen, fetched, &files[..]) {
+                if self.is_other(file, link, seconds) {
+                    chosen = Some(file.file_stem().unwrap_or_default().to_string_lossy().into_owned());
+                    continue;
+                }
+            }
+            break (files, common);
+        };
+        if files.is_empty() {
+            return Err(Failure::new("The download finished but no file was saved."));
+        }
+        let mut names = self.names.lock().unwrap();
+        for file in &files {
+            names.insert(name_key(file), owner.clone());
+        }
+        drop(names);
+        let subtitles = wanted.subtitle.as_ref().map(|subtitle| {
+            on_progress(Progress::stage("subtitles"));
+            // The video is safe by now, so a problem here must not count as a failed download.
+            self.subtitles(subtitle, common, link, known, &files)
+        });
+        Ok(Downloaded { files, subtitles })
+    }
+
+    /// Whether a file that was already there belongs to another video.
+    fn is_other(&self, file: &Path, link: &str, seconds: Option<f64>) -> bool {
+        if let Some(owner) = self.names.lock().unwrap().get(&name_key(file)) {
+            return !owner.starts_with(&format!("{link} "));
+        }
+        // Saved some other time, so all there is to go by is how long it is.
+        let mut length = None;
+        let args = strings(&["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", &file.to_string_lossy()]);
+        let _ = self.job.run(&self.tools.join("ffprobe.exe"), &args, |line| length = length.or(line.trim().parse::<f64>().ok()));
+        matches!((length, seconds), (Some(a), Some(b)) if (a - b).abs() > 2.0)
+    }
+
+    fn common_args(&self, folder: &Path, name: &str) -> Vec<String> {
         // Shared by the video and its subtitles, so that they get the same name.
         let mut common = self.base_args();
         common.extend(strings(&[
@@ -234,7 +292,12 @@ impl YtDlp {
             "-o",
             &format!("{name}.%(ext)s"),
         ]));
-        let mut args = common.clone();
+        common
+    }
+
+    /// Downloads once. Returns the files, whether anything was downloaded for them, and the length of the video.
+    fn fetch_as(&self, wanted: &Wanted, link: &str, unfinished: &Path, common: &[String], known: Option<&Path>, on_progress: &mut impl FnMut(Progress)) -> Result<(Vec<PathBuf>, bool, Option<f64>), JobError> {
+        let mut args = common.to_vec();
         args.extend(strings(&[
             "-P",
             &format!("temp:{}", unfinished.display()),
@@ -246,46 +309,30 @@ impl YtDlp {
             "--print",
             "post_process:POST|",
             "--print",
-            "after_move:FILE|%(filepath)s",
+            "after_move:FILE|%(duration)s|%(filepath)s",
         ]));
         if let Kind::Mp3 = wanted.kind {
-            args.extend(strings(&["-f", sound_format(&link), "-x", "--audio-format", "mp3", "--audio-quality", "0"]));
+            args.extend(strings(&["-f", sound_format(link), "-x", "--audio-format", "mp3", "--audio-quality", "0"]));
         } else {
             let res = wanted.height.map_or("res".into(), |h| format!("res:{h}"));
             let sort = format!("{res},vcodec:h264,acodec:aac");
             args.extend(strings(&["-f", "bv*+ba/b", "-S", &sort, "--merge-output-format", "mp4", "--remux-video", "mp4"]));
         }
 
-        let mut files: Vec<PathBuf> = Vec::new();
-        let mut on_line = |line: &str| {
-            if let Some(path) = line.strip_prefix("FILE|") {
+        let (mut files, mut fetched, mut seconds) = (Vec::new(), false, None);
+        self.run_known(&args, link, known, |line| {
+            if let Some((length, path)) = line.strip_prefix("FILE|").and_then(|l| l.split_once('|')) {
+                seconds = length.parse().ok();
                 let path = PathBuf::from(path);
                 if !files.contains(&path) {
                     files.push(path);
                 }
             } else if let Some(p) = read_progress(line) {
+                fetched |= p.stage != "finishing";
                 on_progress(p);
             }
-        };
-        let known = self.found.lock().unwrap().remove(&link);
-        let result = self.run_known(&args, &link, known.as_deref(), &mut on_line);
-        let subtitles = match (&result, &wanted.subtitle, files.is_empty()) {
-            (Ok(()), Some(subtitle), false) => {
-                on_progress(Progress::stage("subtitles"));
-                // The video is safe by now, so a problem here must not count as a failed download.
-                Some(self.subtitles(subtitle, common, &link, known.as_deref(), &files))
-            }
-            _ => None,
-        };
-        if let Some(file) = known {
-            let _ = fs::remove_file(file);
-        }
-        result?;
-        if files.is_empty() {
-            return Err(Failure::new("The download finished but no file was saved."));
-        }
-        self.discard(&wanted.id);
-        Ok(Downloaded { files, subtitles })
+        })?;
+        Ok((files, fetched, seconds))
     }
 
     /// Deletes what an item left unfinished.
@@ -322,7 +369,7 @@ impl YtDlp {
         let mut n = 1;
         loop {
             let candidate = if n == 1 { name.to_owned() } else { format!("{name} ({n})") };
-            let key = folder.join(format!("{}.{ext}", candidate.to_lowercase()));
+            let key = name_key(&folder.join(format!("{candidate}.{ext}")));
             match names.get(&key) {
                 Some(o) if o == owner => return candidate,
                 None if !["", " 1", " 01"].iter().any(|i| folder.join(format!("{candidate}{i}.{ext}")).exists()) => {
@@ -439,12 +486,28 @@ fn sound_format(link: &str) -> &'static str {
 
 /// The file name without its ending. YouTube titles are clear enough on their own, but other sites
 /// give many posts the same title ("Video by name"), so those need the post's id as well.
-fn file_name(link: &str) -> &'static str {
+fn file_name(link: &str, room: usize) -> String {
     if is_on(link, "youtu.be") || is_on(link, "youtube.com") {
-        "%(title).150B"
+        format!("%(title).{}B", room.min(150))
     } else {
-        "%(title).120B [%(id)s]"
+        // The id needs some room too, and on some sites it is very long.
+        let title = room.saturating_sub(45).clamp(10, 120);
+        format!("%(title).{title}B [%(id).{}B]", room.saturating_sub(title + 3))
     }
+}
+
+/// Windows sees no difference between capital and small letters in file names.
+fn name_key(file: &Path) -> PathBuf {
+    file.with_file_name(file.file_name().unwrap_or_default().to_string_lossy().to_lowercase())
+}
+
+const LONG_FOLDER: &str = "The path of the save folder is too long. Choose another folder.";
+
+/// How long a file name may be. Windows allows 259 signs for the whole path, and unfinished files
+/// have longer endings than finished ones. None when there is no room for a useful name.
+fn name_room(folders: &[&Path]) -> Option<usize> {
+    let longest = folders.iter().map(|f| f.to_string_lossy().encode_utf16().count()).max()?;
+    259usize.checked_sub(longest + 1 + 40).filter(|room| *room >= 20)
 }
 
 fn qualities(formats: &[&Value]) -> Vec<u64> {
@@ -600,7 +663,13 @@ fn friendly(stderr: &str) -> String {
     };
     let lower = raw.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| lower.contains(w));
-    if has(&["unsupported url"]) {
+    if has(&["no space left", "winerror 112]", "errno 28]"]) {
+        "The disk is full."
+    } else if has(&["winerror 206]", "file name too long"]) {
+        LONG_FOLDER
+    } else if has(&["access is denied", "permission denied", "winerror 5]", "errno 13]"]) {
+        "MMGrab may not save in this folder. Choose another folder."
+    } else if has(&["unsupported url"]) {
         "No downloadable media was found at this link."
     } else if has(&["private video"]) {
         "This video is private."
@@ -612,14 +681,18 @@ fn friendly(stderr: &str) -> String {
         "This video has no sound, so there is nothing to save as MP3."
     } else if has(&["not a bot"]) {
         "YouTube is asking for a sign-in to prove you are not a bot. Try again later."
-    } else if has(&["logged-in", "logged in", "log in", "login", "sign in", "authentication", "--cookies"]) {
+    } else if has(&["logged-in", "logged in", "log in", "login", "sign in", "authentication", "--cookies", "http error 401"]) {
         "This needs a sign-in on the site. MMGrab can only download public posts."
     } else if has(&["unable to extract", "please report this issue"]) {
         "MMGrab could not read this page. Paste the link of one post. If it still fails, try \"Update downloader\" in Settings."
-    } else if has(&["getaddrinfo", "timed out", "unable to connect"]) {
+    } else if has(&["getaddrinfo", "timed out", "unable to connect", "failed to establish", "connection aborted", "connection reset", "winerror 100"]) {
         "Could not connect. Check your internet connection."
-    } else if has(&["http error 400", "http error 404", "does not exist"]) {
+    } else if has(&["http error 400", "http error 404", "http error 410", "does not exist"]) {
         "Nothing was found at this link. Check that it is complete."
+    } else if has(&["http error 429"]) {
+        "The site has had too many requests from your connection. Try again later."
+    } else if has(&["http error 5"]) {
+        "The site has a problem right now. Try again later."
     } else if has(&["http error 403", "signature", "nsig"]) {
         "The site refused the download. Try \"Update downloader\" in Settings, then try again."
     } else if raw.is_empty() {
@@ -711,6 +784,9 @@ mod tests {
         assert_eq!(name("Old", "mp4", "a"), "Old (2)");
         assert_eq!(name("Old", "mp3", "a"), "Old");
         assert_eq!((name("New", "mp4", "a"), name("new", "mp4", "b"), name("New", "mp4", "a")), ("New".into(), "new (2)".into(), "New".into()));
+        // A file that is known to come from another link is not this video.
+        yt.names.lock().unwrap().insert(name_key(&dir.join("OLD.mp4")), "https://a/1 mp4 None".into());
+        assert!(yt.is_other(&dir.join("Old.mp4"), "https://a/12", None) && !yt.is_other(&dir.join("Old.mp4"), "https://a/1", None));
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -750,9 +826,12 @@ mod tests {
 
     #[test]
     fn file_names() {
-        assert_eq!(file_name("https://www.youtube.com/watch?v=a"), "%(title).150B");
-        assert!(file_name("https://www.instagram.com/p/a/").contains("%(id)s"));
-        assert!(file_name("https://notyoutube.com/a").contains("%(id)s"));
+        assert_eq!(file_name("https://www.youtube.com/watch?v=a", 200), "%(title).150B");
+        assert_eq!(file_name("https://www.youtube.com/watch?v=a", 50), "%(title).50B");
+        assert_eq!(file_name("https://www.instagram.com/p/a/", 200), "%(title).120B [%(id).77B]");
+        assert!(file_name("https://notyoutube.com/a", 20).contains("%(id).7B"));
+        assert_eq!(name_room(&[Path::new("C:\\a"), Path::new(&"é".repeat(100))]), Some(118));
+        assert_eq!(name_room(&[Path::new(&"a".repeat(199))]), None);
         assert_eq!(sound_format("https://www.tiktok.com/@a/video/1"), "b/ba");
         assert_eq!(sound_format("https://youtu.be/a"), "ba/b");
     }
@@ -762,6 +841,9 @@ mod tests {
         assert_eq!(friendly("WARNING: x\nERROR: [youtube] abc: Private video. Sign in"), "This video is private.");
         assert!(friendly("ERROR: [Reddit] a: Account authentication is required. Use --cookies").contains("sign-in"));
         assert!(friendly("ERROR: [youtube:tab] PL1: Unable to download API page: HTTP Error 400: Bad Request").contains("Nothing was found"));
+        assert_eq!(friendly("ERROR: Unable to create directory: [WinError 5] Access is denied: 'C:\\\\login'"), "MMGrab may not save in this folder. Choose another folder.");
+        assert!(friendly("ERROR: [generic] v: Unable to download webpage: HTTP Error 503: Service Unavailable").contains("problem right now"));
+        assert!(friendly("ERROR: [generic] v: Failed to establish a new connection: [WinError 10061] refused").contains("Could not connect"));
         assert_eq!(friendly("ERROR: [x] odd problem"), "odd problem");
         assert_eq!(friendly(""), "Something went wrong.");
     }

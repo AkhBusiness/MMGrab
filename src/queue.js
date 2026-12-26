@@ -45,7 +45,7 @@ function clock(s) {
 // ---- Items ----
 
 function addItem(item, state = 'waiting') {
-  item.id ??= crypto.randomUUID().replaceAll('-', '')
+  item.id ??= crypto.randomUUID().replaceAll('-', '').slice(0, 12)
   item.row = make('li', 'item')
   item.label = make('span', 'name')
   item.label.dir = 'auto'
@@ -321,12 +321,12 @@ async function download(item) {
   if (choice.error) return choice
   const subtitle = choice.kind === 'mp4' ? settleSubtitle(item.video, item.sub) : null
   item.noSubtitles = !!item.sub && !subtitle
-  // Two videos with the same title would end up as the same file. Giving the second one's title as
-  // a chosen name makes the app look for a free one.
-  const twin = queue.slice(0, queue.indexOf(item)).some((i) => i.url !== item.url && i.title === item.title && !i.name && i.folder === item.folder)
+  // The save folder may have been deleted or unplugged. The app then uses Downloads, so show that.
+  showFolder(await window.api.folder())
+  if (item.stop) return { cancelled: true }
   return window.api.download({
     id: item.id, url: item.video.url, kind: choice.kind, height: choice.height ?? null,
-    subfolder: item.folder ?? null, name: item.name || (twin ? item.title : null), subtitle
+    subfolder: item.folder ?? null, name: item.name || null, subtitle
   })
 }
 

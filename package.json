@@ -1,6 +1,6 @@
 {
   "name": "mmgrab",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Download video and audio from a link, on Windows",
   "private": true,
   "scripts": {

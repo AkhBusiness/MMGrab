@@ -218,6 +218,7 @@ function showFolder(r) {
   if (r.error) say(r.error, true)
   else $('folder').textContent = $('folder').title = r.value
 }
+window.addEventListener('focus', async () => showFolder(await window.api.folder()))
 $('folderBtn').addEventListener('click', async () => showFolder(await window.api.chooseFolder()))
 $('openBtn').addEventListener('click', async () => {
   const r = await window.api.openFolder()

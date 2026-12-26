@@ -168,7 +168,33 @@ fn set_setting(key: String, value: String, shared: State<Shared>) -> Result<(), 
     shared.settings.set(&key, &value).map_err(|_| failed())
 }
 
+/// yt-dlp unpacks itself in the temp folder, and part of it fails when that path has letters from
+/// outside the system's own alphabet, as with an Arabic user name. The short form of the path has none.
+#[cfg(windows)]
+fn use_plain_temp_folder() {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetShortPathNameW(long: *const u16, short: *mut u16, size: u32) -> u32;
+    }
+    let temp = std::env::temp_dir();
+    if temp.to_string_lossy().is_ascii() {
+        return;
+    }
+    let long: Vec<u16> = temp.as_os_str().encode_wide().chain([0]).collect();
+    let mut short = [0u16; 1024];
+    // SAFETY: `long` ends with a zero, and the size given is that of `short`.
+    let length = unsafe { GetShortPathNameW(long.as_ptr(), short.as_mut_ptr(), short.len() as u32) } as usize;
+    if length > 0 && length < short.len() {
+        let short = std::ffi::OsString::from_wide(&short[..length]);
+        std::env::set_var("TEMP", &short);
+        std::env::set_var("TMP", &short);
+    }
+}
+
 fn main() {
+    #[cfg(windows)]
+    use_plain_temp_folder();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
